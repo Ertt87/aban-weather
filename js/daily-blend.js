@@ -1,4 +1,4 @@
-import { blendWindVectors } from './physics.js';
+import { blendWindVectors, msToMph } from './physics.js';
 import { completePrecipSum } from './windows.js';
 import { clamp, toNum, roundOne, ensembleWind, weightedMean, weightedTrimmedMean, enforceQuantiles, quantileSorted } from './model-math.js';
 
@@ -10,7 +10,7 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
     const maxEntries = [];
     const minEntries = [];
     const precipEntries = [];
-    const windDaySamples = [];
+    const windMaxSamples = [];
     const rawMaxVals = [];
     const rawMinVals = [];
 
@@ -19,12 +19,13 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         const mosM = mos?.models?.[ms.modelId];
         const dayBias = mosM && mosM.samples >= 12 ? mosM.dayBiasC : 0;
         const nightBias = mosM && mosM.samples >= 12 ? mosM.nightBiasC : 0;
+        const calendarDaily = Boolean(d && d.intervalBasis !== '07-07');
 
-        let mMax = d?.maxC ?? null;
-        let mMin = d?.minC ?? null;
-        if ((mMax === null || mMin === null) && ms.hourlyMap?.size) {
+        let mMax = calendarDaily && (d.temperatureHours == null || d.temperatureHours === 24) ? (d.maxC ?? null) : null;
+        let mMin = calendarDaily && (d.temperatureHours == null || d.temperatureHours === 24) ? (d.minC ?? null) : null;
+        if ((mMax === null || mMin === null) && ms.hourlyMap?.size === 24) {
             const ts = [...ms.hourlyMap.values()].map((x) => x.tempC).filter((v) => v !== null);
-            if (ts.length) {
+            if (ts.length === 24) {
                 if (mMax === null) mMax = Math.max(...ts);
                 if (mMin === null) mMin = Math.min(...ts);
             }
@@ -40,13 +41,31 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         if (d?.precipMm !== null && d?.precipMm !== undefined) {
             precipEntries.push({ value: d.precipMm, weight: ms.weight });
         }
-        if (d?.windMs !== null && d?.windMs !== undefined) {
-            windDaySamples.push({
-                speedMs: d.windMs,
-                gustMs: d.gustMs,
+        const dWindMax = calendarDaily && (d.windHours == null || d.windHours === 24) &&
+            (d.windStat == null || d.windStat === 'max')
+            ? toNum(d.windMaxMs ?? d.windMs)
+            : null;
+        if (dWindMax !== null) {
+            windMaxSamples.push({
+                speedMs: dWindMax,
+                gustMs: toNum(d.gustMs),
                 dirDeg: d.windDeg ?? null,
                 weight: ms.weight
             });
+        } else if (ms.hourlyMap?.size === 24) {
+            const hWinds = [...ms.hourlyMap.values()].map((x) => toNum(x.windMs)).filter((v) => v !== null);
+            if (hWinds.length === 24) {
+                const hGusts = [...ms.hourlyMap.values()].map((x) => toNum(x.gustMs)).filter((v) => v !== null);
+                const hVec = blendWindVectors([...ms.hourlyMap.values()].map((x) => ({
+                    speedMs: x.windMs, gustMs: x.gustMs, dirDeg: x.windDeg ?? null, weight: 1
+                })));
+                windMaxSamples.push({
+                    speedMs: Math.max(...hWinds),
+                    gustMs: hGusts.length === 24 ? Math.max(...hGusts) : null,
+                    dirDeg: hVec.windDeg,
+                    weight: ms.weight
+                });
+            }
         }
     }
 
@@ -55,21 +74,36 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         if (toNum(rawArchiveDay.minC) !== null) minEntries.push({ value: toNum(rawArchiveDay.minC), weight: 1.0 });
         if (toNum(rawArchiveDay.precipMm) !== null) precipEntries.push({ value: toNum(rawArchiveDay.precipMm), weight: 1.0 });
         if (toNum(rawArchiveDay.windMs) !== null) {
-            windDaySamples.push({
+            windMaxSamples.push({
                 speedMs: toNum(rawArchiveDay.windMs),
                 gustMs: toNum(rawArchiveDay.gustMs),
                 dirDeg: toNum(rawArchiveDay.windDeg),
                 weight: 1.0
             });
+        } else if (Array.isArray(rawArchiveDay.hourlyRaw) && rawArchiveDay.hourlyRaw.length === 24) {
+            const aWinds = rawArchiveDay.hourlyRaw.map((x) => toNum(x?.windMs)).filter((v) => v !== null);
+            if (aWinds.length === 24) {
+                const aGusts = rawArchiveDay.hourlyRaw.map((x) => toNum(x?.gustMs)).filter((v) => v !== null);
+                const aVec = blendWindVectors(rawArchiveDay.hourlyRaw.map((x) => ({
+                    speedMs: x.windMs, gustMs: x.gustMs, dirDeg: toNum(x.windDeg), weight: 1
+                })));
+                windMaxSamples.push({
+                    speedMs: Math.max(...aWinds),
+                    gustMs: aGusts.length === 24 ? Math.max(...aGusts) : null,
+                    dirDeg: aVec.windDeg,
+                    weight: 1.0
+                });
+            }
         }
     }
 
+    const fullRealTemps = realHours.length === 24 && realHours.every((h) => !h.isSynthetic && Number.isFinite(h.tempC));
     let detMaxC = weightedTrimmedMean(maxEntries);
     let detMinC = weightedTrimmedMean(minEntries);
-    if (detMaxC === null && realHours.length) {
+    if (detMaxC === null && fullRealTemps) {
         detMaxC = Math.max(...realHours.map((h) => h.tempC));
     }
-    if (detMinC === null && realHours.length) {
+    if (detMinC === null && fullRealTemps) {
         detMinC = Math.min(...realHours.map((h) => h.tempC));
     }
 
@@ -80,7 +114,13 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
     let precipMm;
     // A multiplier of the point forecast is not an ensemble percentile.
     const precipP75Mm = ensQ?.precipMemberCount === 1 ? null : toNum(ensQ?.precipP75Mm);
+    const fullRealWinds = realHours.length === 24 && realHours.every((h) => !h.isSynthetic && Number.isFinite(h.windMs));
+    const windMeanMs = fullRealWinds
+        ? +(realHours.reduce((s, h) => s + h.windMs, 0) / 24).toFixed(1)
+        : null;
     let windObj;
+    let windMaxMs = null;
+    let windStat = null;
 
     if (zone === 'subseasonal') {
         const t = clamp((offsetFromToday - 16) / 18, 0, 1);
@@ -121,7 +161,16 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
 
         const rawPrecip = toNum(ensQ?.precipP50Mm) ?? weightedMean(precipEntries);
         precipMm = rawPrecip === null ? null : +(Math.max(0, alpha * rawPrecip + (1 - alpha) * clim.climPrecipMm)).toFixed(1);
-        windObj = windDaySamples.length ? blendWindVectors(windDaySamples) : ensembleWind(ensQ);
+        if (windMaxSamples.length) {
+            windObj = blendWindVectors(windMaxSamples);
+            windMaxMs = windObj.windMs;
+            windStat = windMaxMs !== null ? 'max' : null;
+        } else {
+            windObj = ensembleWind(ensQ);
+            const ensIsDailyMax = Boolean(ensQ && (ensQ.windStat === 'max' || (ensQ.windStat === undefined && toNum(ensQ.windP50Ms) !== null)));
+            windMaxMs = ensIsDailyMax ? windObj.windMs : null;
+            windStat = windMaxMs !== null ? 'max' : null;
+        }
     } else if (zone === 'extended_ensemble') {
         const t = clamp((offsetFromToday - 10) / 5, 0, 1);
         const wDet = 0.65 - 0.25 * t; // 0.65 -> 0.40 deterministic 16d weight
@@ -152,7 +201,16 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         const ensPrecip = toNum(ensQ?.precipP50Mm);
         const blendedPrecip = detPrecip !== null && ensPrecip !== null ? wDet * detPrecip + (1 - wDet) * ensPrecip : detPrecip ?? ensPrecip;
         precipMm = blendedPrecip === null ? null : +Math.max(0, blendedPrecip).toFixed(2);
-        windObj = windDaySamples.length ? blendWindVectors(windDaySamples) : ensembleWind(ensQ);
+        if (windMaxSamples.length) {
+            windObj = blendWindVectors(windMaxSamples);
+            windMaxMs = windObj.windMs;
+            windStat = windMaxMs !== null ? 'max' : null;
+        } else {
+            windObj = ensembleWind(ensQ);
+            const ensIsDailyMax = Boolean(ensQ && (ensQ.windStat === 'max' || (ensQ.windStat === undefined && toNum(ensQ.windP50Ms) !== null)));
+            windMaxMs = ensIsDailyMax ? windObj.windMs : null;
+            windStat = windMaxMs !== null ? 'max' : null;
+        }
     } else {
         // Archive or Deterministic (0..9)
         maxC = roundOne(detMaxC ?? ensQ?.maxP50C);
@@ -189,16 +247,41 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         const dailyTotal = dailyPrecipMean ?? hourSumPrecip ?? toNum(ensQ?.precipP50Mm);
         precipMm = dailyTotal === null ? null : +Math.max(0, dailyTotal).toFixed(2);
 
-        if (windDaySamples.length) {
-            windObj = blendWindVectors(windDaySamples);
-        } else if (realHours.some(h => Number.isFinite(h.windMs))) {
-            // Hour slots keep a compass label, not degrees: speed blends, bearing stays unknown
-            windObj = blendWindVectors(realHours.map((h) => ({ speedMs: h.windMs, gustMs: h.gustMs, dirDeg: null, weight: 1 })));
+        if (windMaxSamples.length) {
+            windObj = blendWindVectors(windMaxSamples);
+            windMaxMs = windObj.windMs;
+            windStat = windMaxMs !== null ? 'max' : null;
+        } else if (fullRealWinds) {
+            // Hour slots keep a compass label, not degrees: daily windMs is the 24h maximum, windMeanMs the 24h mean
+            const meanVec = blendWindVectors(realHours.map((h) => ({ speedMs: h.windMs, gustMs: h.gustMs, dirDeg: h.windDeg ?? null, weight: 1 })));
+            windMaxMs = +Math.max(...realHours.map((h) => h.windMs)).toFixed(1);
+            const maxGust = realHours.every((h) => Number.isFinite(h.gustMs))
+                ? +Math.max(...realHours.map((h) => h.gustMs)).toFixed(1)
+                : meanVec.gustMs;
+            windObj = { ...meanVec, windMs: windMaxMs, windMph: msToMph(windMaxMs), gustMs: maxGust, gustMph: msToMph(maxGust) };
+            windStat = 'max';
         } else {
             windObj = ensembleWind(ensQ);
+            const ensIsDailyMax = Boolean(ensQ && (ensQ.windStat === 'max' || (ensQ.windStat === undefined && toNum(ensQ.windP50Ms) !== null)));
+            windMaxMs = ensIsDailyMax ? windObj.windMs : null;
+            windStat = windMaxMs !== null ? 'max' : null;
         }
     }
 
+    const hourSumPrecip = precipByHour.size === 24 ? completePrecipSum([...precipByHour.values()]) : null;
+    const archiveMax = toNum(rawArchiveDay?.maxC) !== null;
+    const archiveMin = toNum(rawArchiveDay?.minC) !== null;
+    const archivePrecip = toNum(rawArchiveDay?.precipMm) !== null;
+    const ensFullTemp = Boolean(ensQ && ensQ.dailyBasis !== 'six_hourly');
+    const verification = {
+        basis: '00-24',
+        maxC: maxC !== null && (maxEntries.length > 0 || archiveMax || fullRealTemps || (ensFullTemp && toNum(ensQ?.maxP50C) !== null)),
+        minC: minC !== null && (minEntries.length > 0 || archiveMin || fullRealTemps || (ensFullTemp && toNum(ensQ?.minP50C) !== null)),
+        precipMm: precipMm !== null && (precipEntries.length > 0 || archivePrecip || hourSumPrecip !== null || toNum(ensQ?.precipP50Mm) !== null),
+        windMs: windMaxMs !== null && windStat === 'max',
+        windMeanMs: windMeanMs !== null
+    };
+
     const dayMeanC = maxC === null || minC === null ? null : roundOne((maxC + minC) / 2);
-    return { maxC, minC, maxQ, minQ, dayMeanC, windObj, precipMm, precipP75Mm };
+    return { maxC, minC, maxQ, minQ, dayMeanC, windObj, windMaxMs, windMeanMs, windStat, precipMm, precipP75Mm, verification };
 }

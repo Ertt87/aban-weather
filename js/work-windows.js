@@ -2,6 +2,7 @@ import { localHourStart, localParts } from './precipitation.js';
 import { isFreezingReport, stormPriority } from './weather.js';
 
 const HOUR = 3600000;
+const MIN_GUST_COVERAGE = 0.5;
 export const operations = ['Кошение и подбор', 'Уборка', 'Опрыскивание', 'Наружные работы', 'Выезд техники'];
 
 // Compare full hours to user-defined limits. Unknown values, stale days and
@@ -39,19 +40,29 @@ export function findWorkWindows(days, clock, limits) {
   for (let i=0;i<horizon;i++) {
     const ms = start + i*HOUR;
     const h = index.get(ms);
-    if (!h || h.isSynthetic || !h.gustReported || ![h.tempC,h.precipMm,h.gustMs].every(Number.isFinite) ||
-        (wind != null && !Number.isFinite(h.windMs)) ||
-        (humidity != null && (!Number.isFinite(h.humidity) || h.humidityEstimated))) {
+    if (!h || h.isSynthetic) {
       counts.missing++;
     } else if (h.weather?.freezingReported || isFreezingReport(h.weather) || stormPriority(h.weather) ||
                h.precipPhase === 'freezing_rain') {
       counts.hazard++;
-    } else if (h.tempC < minC || h.tempC > maxC || h.precipMm > rain || h.gustMs > gust ||
-               (wind != null && h.windMs > wind) || (humidity != null && h.humidity < humidity)) {
+    } else if ((Number.isFinite(h.tempC) && (h.tempC < minC || h.tempC > maxC)) ||
+               (Number.isFinite(h.precipMm) && h.precipMm > rain) ||
+               (Number.isFinite(h.gustMs) && h.gustMs > gust) ||
+               (Number.isFinite(h.windMs) && h.windMs > gust) ||
+               (wind != null && Number.isFinite(h.windMs) && h.windMs > wind) ||
+               (humidity != null && !h.humidityEstimated && Number.isFinite(h.humidity) && h.humidity < humidity)) {
       counts.outside++;
     } else {
-      run.push({ms,h});
-      continue;
+      const gustCoverage = Number.isFinite(h.gustCoverage) ? h.gustCoverage : (h.gustReported ? 1 : 0);
+      const gustConsistent = h.gustConsistent !== false && Number.isFinite(h.windMs) && Number.isFinite(h.gustMs) && h.gustMs >= h.windMs;
+      if (!h.gustReported || ![h.tempC,h.precipMm,h.windMs,h.gustMs].every(Number.isFinite) ||
+          gustCoverage < MIN_GUST_COVERAGE || !gustConsistent ||
+          (humidity != null && (!Number.isFinite(h.humidity) || h.humidityEstimated))) {
+        counts.missing++;
+      } else {
+        run.push({ms,h});
+        continue;
+      }
     }
     finish();
   }

@@ -93,6 +93,8 @@ export function parseOpenMeteoMulti(payload) {
                     const minC = toNum(minArr?.[i]);
                     if ([maxC, minC, wmoArr?.[i], pArr?.[i], wsArr?.[i]].every(v => toNum(v) === null)) continue;
                     dMap.set(isoDate, {
+                        intervalBasis: '00-24',
+                        dailyProduct: true,
                         maxC,
                         minC,
                         weatherCode: toNum(wmoArr?.[i]),
@@ -100,6 +102,8 @@ export function parseOpenMeteoMulti(payload) {
                         rainMm: toNum(rArr?.[i]),
                         snowfallCm: toNum(sArr?.[i]),
                         windMs: toNum(wsArr?.[i]),
+                        windMaxMs: toNum(wsArr?.[i]),
+                        windStat: toNum(wsArr?.[i]) !== null ? 'max' : null,
                         gustMs: toNum(wgArr?.[i]),
                         windDeg: toNum(wdArr?.[i])
                     });

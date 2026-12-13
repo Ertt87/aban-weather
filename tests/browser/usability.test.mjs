@@ -184,4 +184,26 @@ test('the journal pairs only prior forecasts with checked observations, across r
   await page.locator('#clearJournal').click();
   await page.locator('#clearJournal').click();
   await page.waitForFunction(()=>document.querySelector('#skillCoverage').textContent.includes('Записей прогноза: 0'));
+  const journalR03=await page.evaluate(async()=>{
+    const {saveForecasts,readJournal,clearJournal}=await import('./js/verification-store.js');
+    await saveForecasts([{
+      key:'2027-01-03/1',date:'2027-01-03',lead:1,issuedAtIso:null,
+      receivedAtIso:'2027-01-02T03:00:00Z',source:'live_google_wn3',
+      models:{ensemble:{precipMm:2}}
+    }],'2027-01-02');
+    await saveForecasts([{
+      key:'2027-01-03/1',date:'2027-01-03',lead:1,issuedAtIso:null,
+      receivedAtIso:'2027-01-02T06:00:00Z',source:'live_google_wn3',
+      models:{ensemble:{precipMm:9,minC:5,maxC:15}}
+    }],'2027-01-02');
+    await saveForecasts([{
+      key:'2027-01-03/1',date:'2027-01-03',lead:1,issuedAtIso:null,
+      receivedAtIso:'2027-01-02T09:00:00Z',source:'live_google_wn3',
+      models:{ensemble:{precipMm:1,minC:-8,maxC:20}}
+    }],'2027-01-03');
+    const saved=(await readJournal()).forecasts.find(r=>r.key==='2027-01-03/1');
+    await clearJournal();
+    return saved?.models?.ensemble;
+  });
+  assert.deepEqual(journalR03,{precipMm:2,minC:5,maxC:15});
 });

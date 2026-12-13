@@ -74,26 +74,73 @@ export function buildZoneDayRecord({
         }
         modelSourcesForDay.push({ modelId, weight: w, dailyRec, hourlyMap });
 
-        if (dailyRec && dailyRec.maxC !== null && dailyRec.minC !== null) {
+        const hVals = hourlyMap ? [...hourlyMap.values()] : [];
+        const hTemps = hVals.map((x) => x.tempC).filter((v) => v !== null);
+        const hWinds = hVals.map((x) => x.windMs).filter((v) => v !== null);
+        const hPrecs = hVals.map((x) => x.precipMm).filter((v) => v !== null);
+        const isCalendarDaily = Boolean(dailyRec && dailyRec.intervalBasis !== '07-07');
+        const hasFullDailyTemp = isCalendarDaily && (dailyRec.temperatureHours == null || dailyRec.temperatureHours === 24) &&
+            (dailyRec.maxC !== null || dailyRec.minC !== null);
+        const hasFullDailyWind = isCalendarDaily && (dailyRec.windHours == null || dailyRec.windHours === 24) &&
+            (dailyRec.windStat == null || dailyRec.windStat === 'max') && toNum(dailyRec.windMaxMs ?? dailyRec.windMs) !== null;
+        const precipMm = dailyRec?.precipMm != null
+            ? +Number(dailyRec.precipMm).toFixed(2)
+            : (hPrecs.length === 24 ? +hPrecs.reduce((a, b) => a + b, 0).toFixed(2) : null);
+        const windMaxMs = hasFullDailyWind
+            ? roundOne(dailyRec.windMaxMs ?? dailyRec.windMs)
+            : (hWinds.length === 24 ? roundOne(Math.max(...hWinds)) : null);
+        const windMeanMs = hWinds.length === 24 ? roundOne(hWinds.reduce((a, b) => a + b, 0) / 24) : null;
+
+        if (hasFullDailyTemp || hTemps.length === 24) {
+            const mMax = hasFullDailyTemp && dailyRec.maxC !== null
+                ? roundOne(dailyRec.maxC)
+                : (hTemps.length === 24 ? roundOne(Math.max(...hTemps)) : null);
+            const mMin = hasFullDailyTemp && dailyRec.minC !== null
+                ? roundOne(dailyRec.minC)
+                : (hTemps.length === 24 ? roundOne(Math.min(...hTemps)) : null);
             modelBreakdown[modelId] = {
-                maxC: +dailyRec.maxC.toFixed(1),
-                minC: +dailyRec.minC.toFixed(1),
-                precipMm: dailyRec.precipMm ?? null,
-                windMs: roundOne(dailyRec.windMs)
+                intervalBasis: '00-24',
+                temperatureHours: 24,
+                maxC: mMax,
+                minC: mMin,
+                precipMm,
+                precipComplete: precipMm !== null,
+                windMs: windMaxMs,
+                windMaxMs,
+                windMeanMs,
+                windHours: hasFullDailyWind ? 24 : hWinds.length,
+                windStat: windMaxMs !== null ? 'max' : null,
+                ...(dailyRec?.period07to07 ? { period07to07: dailyRec.period07to07 } : {})
             };
-        } else if (hourlyMap && hourlyMap.size >= 6) {
-            const temps = [...hourlyMap.values()].map((x) => x.tempC).filter((v) => v !== null);
-            const winds = [...hourlyMap.values()].map((x) => x.windMs).filter((v) => v !== null);
-            const precs = [...hourlyMap.values()].map((x) => x.precipMm).filter((v) => v !== null);
-            if (temps.length) {
-                modelBreakdown[modelId] = {
-                    temperatureHours: temps.length,
-                    maxC: +Math.max(...temps).toFixed(1),
-                    minC: +Math.min(...temps).toFixed(1),
-                    precipMm: precs.length === 24 ? +precs.reduce((a, b) => a + b, 0).toFixed(2) : null,
-                    windMs: winds.length ? roundOne(Math.max(...winds)) : null
-                };
-            }
+        } else if (dailyRec?.intervalBasis === '07-07' && dailyRec?.period07to07) {
+            modelBreakdown[modelId] = {
+                intervalBasis: '07-07',
+                temperatureHours: hTemps.length,
+                maxC: null,
+                minC: null,
+                precipMm,
+                precipComplete: precipMm !== null,
+                windMs: null,
+                windMaxMs: null,
+                windMeanMs: null,
+                windHours: hWinds.length,
+                windStat: null,
+                period07to07: dailyRec.period07to07
+            };
+        } else if ((isCalendarDaily && (dailyRec.maxC !== null || dailyRec.minC !== null || precipMm !== null || toNum(dailyRec.windMaxMs ?? dailyRec.windMs) !== null)) || hTemps.length >= 6) {
+            modelBreakdown[modelId] = {
+                intervalBasis: '00-24',
+                temperatureHours: isCalendarDaily && dailyRec.temperatureHours != null ? dailyRec.temperatureHours : hTemps.length,
+                maxC: isCalendarDaily && dailyRec.maxC !== null ? roundOne(dailyRec.maxC) : (hTemps.length ? roundOne(Math.max(...hTemps)) : null),
+                minC: isCalendarDaily && dailyRec.minC !== null ? roundOne(dailyRec.minC) : (hTemps.length ? roundOne(Math.min(...hTemps)) : null),
+                precipMm,
+                precipComplete: precipMm !== null,
+                windMs: windMaxMs,
+                windMaxMs,
+                windMeanMs,
+                windHours: hWinds.length,
+                windStat: windMaxMs !== null ? 'max' : null
+            };
         }
     };
 
@@ -119,7 +166,7 @@ export function buildZoneDayRecord({
     const { realHours, reportsByHour, precipByHour, hoursWithHumidity } = blendHours({
         modelSourcesForDay, rawArchiveDay, compHours, zone, astronomy, mos, damping
     });
-    const { maxC, minC, maxQ, minQ, dayMeanC, windObj, precipMm, precipP75Mm } = blendDay({
+    const { maxC, minC, maxQ, minQ, dayMeanC, windObj, windMaxMs, windMeanMs, windStat, precipMm, precipP75Mm, verification } = blendDay({
         modelSourcesForDay, rawArchiveDay, mos, damping, realHours, zone,
         ensQ, isArchive, offsetFromToday, clim, precipByHour
     });
@@ -296,9 +343,12 @@ export function buildZoneDayRecord({
         precipWindows: ensQ?.precipWindows ?? null,
         rainMm: dayMeanC === null ? toNum(rawArchiveDay?.rainMm) : rainMm,
         snowMm: dayMeanC === null ? null : snowMm,
-        snowDepthCm: +Number(snowDepthCm).toFixed(1),
+        snowDepthCm: snowDepthCm == null ? null : +Number(snowDepthCm).toFixed(1),
         precipPhase: precipMm === null || dayMeanC === null ? null : meanPhase.phase,
         windMs: windObj.windMs,
+        windMaxMs,
+        windMeanMs,
+        windStat,
         windMph: windObj.windMph,
         gustMs: windObj.gustMs,
         gustMph: windObj.gustMph,
@@ -334,6 +384,8 @@ export function buildZoneDayRecord({
         nextNightIconType: wNight.icon,
         probFrostBelowMinus20,
         probSnowOver5mm,
+        period07to07: gDaily?.period07to07 || null,
+        verification: { ...verification, startMs: localHourStart(isoDate, 0), endMs: localHourStart(isoDate, 24) },
         dataQuality: {
             freezingReported,
             estimateDayCondition: Boolean(wDay.estimateFromPeriod),

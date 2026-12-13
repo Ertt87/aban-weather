@@ -26,7 +26,7 @@ function classifyEnsembleKey(key) {
 }
 
 function createBucket() {
-  return { maxVals: [], minVals: [], precip: new Map(), windVals: [], sources: new Set() };
+  return { maxVals: [], minVals: [], precip: new Map(), windVals: [], sources: new Set(), hasDailyTemp: false, hasDailyWind: false };
 }
 
 // A trajectory is local to one provider payload and one member. Compute the
@@ -155,6 +155,8 @@ export function aggregateEnsembleQuantiles(entries) {
               continue;
             }
             bucket[field].push(Number(val));
+            if (field === 'maxVals' || field === 'minVals') bucket.hasDailyTemp = true;
+            if (field === 'windVals') bucket.hasDailyWind = true;
             if (source && (field === 'maxVals' || field === 'minVals')) bucket.sources.add(source);
           }
         }
@@ -223,6 +225,8 @@ export function aggregateEnsembleQuantiles(entries) {
       windP90Ms,
       probBelowMinus20,
       probPrecipOver5,
+      dailyBasis: b.hasDailyTemp ? '00-24' : 'six_hourly',
+      windStat: wS.length ? (b.hasDailyWind ? 'max' : 'six_hourly_max') : null,
       memberCount: Math.max(maxS.length, minS.length),
       temperatureMemberCount: Math.min(maxS.length, minS.length),
       sources: [...b.sources],

@@ -160,3 +160,20 @@ test('F13 • the tab title contains text only',async()=>{
   const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
   assert.match(html,/<title>Абан Метео<\/title>/);
 });
+
+test('R05 • unknown snow depth stays null in pentad summaries rather than turning into 0 cm',()=>{
+  const base=i=>({isoDate:date(i),dateStr:`${13+i} дек`,hasForecast:true,maxC:0,minC:-5,precipMm:0});
+  const unknown=buildPentadSummary(series(5,i=>base(i)));
+  assert.equal(unknown[0].snowDepthCm,null);
+  assert.equal(unknown[0].snowKnownDays,0);
+  const realZero=buildPentadSummary(series(5,i=>({...base(i),snowDepthCm:0})));
+  assert.equal(realZero[0].snowDepthCm,0);
+  assert.equal(realZero[0].snowKnownDays,5);
+  const mixed=buildPentadSummary([
+    base(0),
+    {...base(1),snowDepthCm:12.4},
+    {...base(2),snowDepthCm:null}
+  ]);
+  assert.equal(mixed[0].snowDepthCm,12.4);
+  assert.equal(mixed[0].snowKnownDays,1);
+});

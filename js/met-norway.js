@@ -51,10 +51,16 @@ export function parseMetNo(metNo) {
         const dailyPrecip = sumPrecipIntervals([...hourly, ...precipBlocks], midnight, 24);
         const wAvg = blendWindVectors(vals.filter((v) => v.windMs !== null).map((v) => ({ speedMs: v.windMs, gustMs: v.gustMs, dirDeg: v.windDeg, weight: 1 })));
         dailyByDate.set(isoDate, {
+            intervalBasis: '00-24',
+            temperatureHours: temps.length,
+            windHours: winds.length,
             maxC: +Math.max(...temps).toFixed(1),
             minC: +Math.min(...temps).toFixed(1),
             precipMm: dailyPrecip.mm,
             windMs: winds.length ? +Math.max(...winds).toFixed(1) : null,
+            windMaxMs: winds.length === 24 ? +Math.max(...winds).toFixed(1) : null,
+            windMeanMs: winds.length === 24 ? +(winds.reduce((a, b) => a + b, 0) / 24).toFixed(1) : null,
+            windStat: winds.length === 24 ? 'max' : null,
             gustMs: gusts.length ? +Math.max(...gusts).toFixed(1) : null,
             windDeg: wAvg.windDeg
         });

@@ -161,7 +161,7 @@ export function createPlanningView(state) {
   });
   $('factsExample').addEventListener('click',()=>download('aban-observations',[
     {kind:'observation',station:station.value,date:addDaysIso(getAbanNowParts().isoDate,-1),
-      quality:'unchecked',maxC:null,minC:null,precipMm:null,windMs:null}
+      quality:'unchecked',maxC:null,minC:null,precipMm:null,windMs:null,windMeanMs:null}
   ]));
   $('downloadJournal').addEventListener('click',async()=>{
     try{download('aban-verification',await readJournal())}catch{unavailable()}

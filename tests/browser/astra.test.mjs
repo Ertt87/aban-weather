@@ -25,8 +25,12 @@ test('restored views use the right interval, reference and precision', async t=>
       return route.fulfill({body:files.get(path),contentType:types[path.split('.').at(-1)]||'application/json'});
     });
     await page.addInitScript(({data,mode})=>{
-      localStorage.setItem('aban_ui_prefs_v4',JSON.stringify({sourceMode:'offline_cache',pressureMode:mode}));
-      localStorage.setItem('aban_weather_cache_v4',JSON.stringify({version:4,dataset:{days:[data]}}));
+      const days=Array.isArray(data)?data:[data];
+      localStorage.setItem('aban_ui_prefs_v4',JSON.stringify({
+        sourceMode:'offline_cache',pressureMode:mode,
+        activePreset:days.length>=15?'16d':'10d',groupByPentad:days.length>=15
+      }));
+      localStorage.setItem('aban_weather_cache_v4',JSON.stringify({version:4,dataset:{days}}));
     },{data,mode});
     await page.goto(origin);
     return page;
@@ -62,4 +66,30 @@ test('restored views use the right interval, reference and precision', async t=>
       assert.match(await page.locator('#activeChartSummaryText').textContent(),/740 мм/);
     });
   }
+  await t.test('R05 • unknown snow depth renders a dash rather than 0.0 cm, while real 0 and mixed coverage stay explicit',async()=>{
+    const makeDays=fn=>Array.from({length:16},(_,i)=>({
+      ...day,
+      isoDate:new Date(Date.parse(today)+i*86400000).toISOString().slice(0,10),
+      ...fn(i)
+    }));
+    const unknownPage=await open(makeDays(()=>({})));
+    assert.equal(await unknownPage.locator('#periodSumSnowCm').textContent(),'❄ —');
+    await unknownPage.locator('#tabBtn-precip').click();
+    assert.match(await unknownPage.locator('#precipChartDynamicSummary').textContent(),/Пик снега: —$/);
+    assert.match(await unknownPage.locator('#activeChartSummaryText').textContent(),/снег —/);
+    await unknownPage.locator('#tabBtn-ops').click();
+    assert.match(await unknownPage.locator('#operationalTableBody tr').first().textContent(),/❄ —/);
+
+    const zeroPage=await open(makeDays(()=>({snowDepthCm:0})));
+    assert.equal(await zeroPage.locator('#periodSumSnowCm').textContent(),'❄ до 0.0 см');
+    await zeroPage.locator('#tabBtn-precip').click();
+    assert.match(await zeroPage.locator('#precipChartDynamicSummary').textContent(),/Пик снега: 0\.0 см/);
+    assert.match(await zeroPage.locator('#activeChartSummaryText').textContent(),/снег 0\.0 см/);
+
+    const mixedPage=await open(makeDays(i=>i===1?{snowDepthCm:12.4}:{}));
+    assert.match(await mixedPage.locator('#periodSumSnowCm').textContent(),/❄ до 12\.4 см \(1 из 16 дн\.\)/);
+    await mixedPage.locator('#tabBtn-precip').click();
+    assert.match(await mixedPage.locator('#precipChartDynamicSummary').textContent(),/Пик снега: 12\.4 см \(1 из 16 дн\.\)/);
+    assert.match(await mixedPage.locator('#activeChartSummaryText').textContent(),/снег 12\.4 см \(1 из 5 дн\.\)/);
+  });
 });

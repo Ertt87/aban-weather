@@ -925,8 +925,9 @@ function renderFiltersAndKpis() {
   let sumAnom = 0;
   let anomCount = 0;
   let sumPrecipMm = 0;
-  let maxSnowCm = 0;
+  let maxSnowCm = null;
   let maxSnowEstimated = false;
+  let snowKnownDays = 0;
   let dryDays = 0;
 
   let minP10 = Infinity;
@@ -954,9 +955,15 @@ function renderFiltersAndKpis() {
     }
 
     sumPrecipMm += num(d.precipMm);
-    if (num(d.snowDepthCm) > maxSnowCm) {
-      maxSnowCm = num(d.snowDepthCm);
-      maxSnowEstimated = Boolean(d.dataQuality?.snowEstimated);
+    const snowCm = toFiniteNumber(d.snowDepthCm);
+    if (snowCm !== null) {
+      snowKnownDays++;
+      if (maxSnowCm === null || snowCm > maxSnowCm) {
+        maxSnowCm = snowCm;
+        maxSnowEstimated = Boolean(d.dataQuality?.snowEstimated);
+      } else if (snowCm === maxSnowCm && d.dataQuality?.snowEstimated) {
+        maxSnowEstimated = true;
+      }
     }
     if (hasDryWindow(d)) {
       dryDays++;
@@ -998,7 +1005,9 @@ function renderFiltersAndKpis() {
   $('periodSumWindowAvg').textContent = `Окно (${winCfg.shortLabel}): ${formatTemp(avgWinC)}`;
 
   $('periodSumPrecipMm').textContent = covered.length === span && covered.every(d => Number.isFinite(d.precipMm)) ? `Σ ${formatPrecip(sumPrecipMm)}` : '—';
-  $('periodSumSnowCm').textContent = `❄ до ${formatSnowCm(maxSnowCm, maxSnowEstimated)} см${maxSnowEstimated ? ' (сезонная оценка)' : ''}`;
+  $('periodSumSnowCm').textContent = maxSnowCm === null
+    ? '❄ —'
+    : `❄ до ${formatSnowCm(maxSnowCm, maxSnowEstimated)} см${maxSnowEstimated ? ' (сезонная оценка)' : ''}${snowKnownDays < covered.length ? ` (${snowKnownDays} из ${covered.length} дн.)` : ''}`;
   $('periodSumDryDays').textContent = `Сухих дней: ${dryDays} из ${covered.length}`;
 
   $('periodSumMaxWind').textContent = `${formatWind(maxWindObj.windMs, maxWindObj.windMph)} (пор. ${formatWind(maxWindObj.gustMs, maxWindObj.gustMph)})`;
@@ -1089,7 +1098,12 @@ function renderAnalyticsTab(tabKey) {
     // Same items as the other tabs and the table: pentads come from buildPentadSummary only
     drawChart($('tempChartWrapper'), renderTempEnsembleChart);
   } else if (tabKey === 'precip') {
-    $('precipChartDynamicSummary').textContent = !days.length ? 'Нет прогноза' : `Сумма осадков: ${days.length === calendar.length && days.every(d => Number.isFinite(d.precipMm)) ? formatPrecip(sumMm) : '—'} • Пик снега: ${Math.max(...days.map((d) => d.snowDepthCm ?? 0)).toFixed(1)} см`;
+    const snowKnown = days.filter((d) => Number.isFinite(d.snowDepthCm));
+    const peakSnow = snowKnown.length ? Math.max(...snowKnown.map((d) => d.snowDepthCm)) : null;
+    const peakSnowEst = peakSnow !== null && snowKnown.some((d) => d.snowDepthCm === peakSnow && d.dataQuality?.snowEstimated);
+    const snowCov = snowKnown.length > 0 && snowKnown.length < days.length ? ` (${snowKnown.length} из ${days.length} дн.)` : '';
+    const peakSnowText = peakSnow === null ? '—' : `${formatSnowCm(peakSnow, peakSnowEst)} см${snowCov}`;
+    $('precipChartDynamicSummary').textContent = !days.length ? 'Нет прогноза' : `Сумма осадков: ${days.length === calendar.length && days.every(d => Number.isFinite(d.precipMm)) ? formatPrecip(sumMm) : '—'} • Пик снега: ${peakSnowText}`;
     $('precipRangeLegend').hidden = !(usePentad ? pentads : days).some(d => Number.isFinite(d.precipP75Mm));
     drawChart($('precipChartWrapper'), renderPrecipSnowChart);
   } else if (tabKey === 'wind') {
@@ -1157,7 +1171,7 @@ function renderAnalyticsTab(tabKey) {
             <td class="font-bold text-white">${escapeHtml(p.label)} (${num(p.dayCount)}д)</td>
             <td><span class="zone-pill ${ZONE_BADGE_META[p.zone]?.cls || ''}">${escapeHtml(ZONE_BADGE_META[p.zone]?.short || p.zone)}</span></td>
             <td><span class="text-amber-300 font-bold">${formatTemp(p.maxC)}</span> / <span class="text-cyan-300">${formatTemp(p.minC)}</span> <span class="text-slate-400">(${formatTempCompact(p.absMinC)}..${formatTempCompact(p.absMaxC)})</span></td>
-            <td class="text-cyan-300">${formatPrecip(p.precipMm)} • ❄${formatSnowCm(p.snowDepthCm, p.dataQuality?.snowEstimated)}см</td>
+            <td class="text-cyan-300">${formatPrecip(p.precipMm)} • ${p.snowDepthCm === null ? '❄ —' : `❄${formatSnowCm(p.snowDepthCm, p.dataQuality?.snowEstimated)}см${p.snowKnownDays < p.dayCount ? ` (${p.snowKnownDays}/${p.dayCount}д)` : ''}`}</td>
             <td class="text-slate-200">${formatWind(p.windMs)} (пор. ${formatWind(p.gustMs)}) ${escapeHtml(p.windDirShort || '')}</td>
             <td class="text-amber-300">${formatSoilCompact(p.soil0C, p.dataQuality?.soilEstimatedByDepth?.soil0C ?? pSoilEst)} / ${formatSoilCompact(p.soil54C, p.dataQuality?.soilEstimatedByDepth?.soil54C ?? pSoilEst)} • ${pPair.mmText}</td>
             <td class="${anom >= 0 ? 'text-amber-300' : 'text-cyan-300'}">${formatSignedC(anom)}</td>
@@ -1202,7 +1216,7 @@ function renderAnalyticsTab(tabKey) {
               <span class="text-cyan-300">${formatTemp(d.minC, d.minF)}</span>
               <span class="text-sky-400">(${formatTempCompact(winStats.avgC, winStats.avgF)})</span>
             </td>
-            <td class="text-cyan-300">${escapeHtml(formatPrecip(d.precipMm, d.precipDay))} • ❄${formatSnowCm(d.snowDepthCm, d.dataQuality?.snowEstimated, 0)}см</td>
+            <td class="text-cyan-300">${escapeHtml(formatPrecip(d.precipMm, d.precipDay))} • ${Number.isFinite(d.snowDepthCm) ? `❄${formatSnowCm(d.snowDepthCm, d.dataQuality?.snowEstimated, 0)}см` : '❄ —'}</td>
             <td class="text-slate-200">${formatWind(d.windMs, d.windMph)} (пор. ${formatWind(d.gustMs, d.gustMph)}) ${escapeHtml(d.windDirShort || '')}</td>
             <td class="text-amber-300">${formatSoilCompact(d.soil0C, d.dataQuality?.soilEstimatedByDepth?.soil0C ?? d.dataQuality?.soilEstimated)} / ${formatSoilCompact(d.soil54C, d.dataQuality?.soilEstimatedByDepth?.soil54C ?? d.dataQuality?.soilEstimated)} • ${pPair.mmText}</td>
             <td class="${riskCls}">${escapeHtml(ops.roadRisk.labelRu)}</td>
@@ -1273,7 +1287,9 @@ function renderChartSelectionSummary() {
     const p75 = toFiniteNumber(item.precipP75Mm);
     body = [
       `осадки ${formatPrecip(item.precipMm)}${p75 !== null ? ` (P75 ${p75.toFixed(1)} мм)` : ''}`,
-      `снег ${formatSnowCm(item.snowDepthCm, dq.snowEstimated)} см${dq.snowEstimated ? ' (сезонная оценка)' : ''}`,
+      Number.isFinite(item.snowDepthCm)
+        ? `снег ${formatSnowCm(item.snowDepthCm, dq.snowEstimated)} см${dq.snowEstimated ? ' (сезонная оценка)' : ''}${item.snowKnownDays > 0 && item.snowKnownDays < item.dayCount ? ` (${item.snowKnownDays} из ${item.dayCount} дн.)` : ''}`
+        : 'снег —',
       `влажность ${dq.humidityEstimated || !Number.isFinite(item.humidity) ? '—' : `${Math.round(item.humidity)}%`}`,
     ].join(' • ');
   } else if (state.activeTab === 'wind') {

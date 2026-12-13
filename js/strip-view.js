@@ -122,7 +122,7 @@ export function createStripView({ state, getSelectedPeriodDays, visiblePage, for
               </div>
               ${showSpread && Number.isFinite(p.minP25C) && Number.isFinite(p.maxP75C) ? `<div title="${escapeHtml(temperatureRangeLabel(p))}" class="text-[10px] font-mono text-purple-300">${hasEnsembleRange(p) ? 'P25–P75' : 'Диапазон'}: ${formatTempCompact(p.minP25C)}..${formatTempCompact(p.maxP75C)}</div>` : ''}
               <div class="flex items-center justify-between text-[10px] font-mono pt-1" style="border-top:1px solid rgba(30,41,59,0.85)">
-                <span class="text-cyan-300">${formatPrecip(p.precipMm)} • ❄${formatSnowCm(p.snowDepthCm, p.dataQuality?.snowEstimated)}см</span>
+                <span class="text-cyan-300">${formatPrecip(p.precipMm)} • ${p.snowDepthCm === null ? '❄ —' : `❄${formatSnowCm(p.snowDepthCm, p.dataQuality?.snowEstimated)}см${p.snowKnownDays < p.dayCount ? ` (${p.snowKnownDays}/${p.dayCount}д)` : ''}`}</span>
                 <span class="text-slate-300 font-bold">${escapeHtml(p.windDirShort || '—')}</span>
               </div>
             </div>

@@ -132,7 +132,7 @@ function sanitizeValue(val, depth) {
 const DAY_NUMERIC_FIELDS = [
   'maxC', 'minC', 'maxF', 'minF', 'confidencePct', 'offsetFromToday', 'humidity',
   'precipMm', 'precipP75Mm', 'rainMm', 'snowMm', 'snowDepthCm', 'precipDay', 'precipNight', 'dailyPrecipProbability',
-  'windMs', 'windMph', 'gustMs', 'gustMph', 'windDeg', 'cloudCoverPct', 'uv',
+  'windMs', 'windMaxMs', 'windMeanMs', 'windMph', 'gustMs', 'gustMph', 'windDeg', 'cloudCoverPct', 'uv',
   'soil0C', 'soil6C', 'soil18C', 'soil54C', 'dewPointC', 'deltaP24hMm',
   'pressureStationMm', 'pressureStationHpa', 'pressureMslMm', 'pressureMslHpa',
 ];
@@ -215,7 +215,8 @@ export function sanitizeDataset(raw) {
       day.dayShiftPrecip = day.nextNightPrecip = day.nextNightPrecipProb = day.nextNightPrecipMm = null;
     }
     const partialForecast = day.hasForecast === true && (
-      ['minC', 'maxC', 'precipMm', 'windMs', 'gustMs', 'pressureMslMm', 'dailyPrecipProbability'].some(key => Number.isFinite(day[key])) ||
+      ['minC', 'maxC', 'precipMm', 'windMs', 'windMaxMs', 'windMeanMs', 'gustMs', 'pressureMslMm', 'dailyPrecipProbability'].some(key => Number.isFinite(day[key])) ||
+      Boolean(day.period07to07 && [day.period07to07.maxC, day.period07to07.minC].some(Number.isFinite)) ||
       (Number.isFinite(day.snowDepthCm) && !day.dataQuality?.snowEstimated) ||
       [day.iconType, day.nightIconType].some(icon => typeof icon === 'string' && icon && icon !== 'unknown') ||
       (Array.isArray(day.hours) && day.hours.some(h => h && (
@@ -234,6 +235,17 @@ export function sanitizeDataset(raw) {
         // Legacy estimates must not reappear as live observations after a reload.
         for (const k of ['tempC','tempF','feelsC','wetBulbC','windMs','windMph','gustMs','soil0C','dewPointC']) {
           if (k in h) h[k] = null;
+        }
+        if ('gustReported' in h) h.gustReported = false;
+        if ('gustCoverage' in h) h.gustCoverage = 0;
+        if ('gustConsistent' in h) h.gustConsistent = false;
+      } else {
+        if ('gustCoverage' in h) h.gustCoverage = snapshotNumber(h.gustCoverage);
+        if (!Number.isFinite(h.gustMs)) {
+          if ('gustReported' in h) h.gustReported = false;
+          if ('gustConsistent' in h) h.gustConsistent = false;
+        } else if (Number.isFinite(h.windMs) && h.gustMs < h.windMs) {
+          h.gustConsistent = false;
         }
       }
       if (typeof h.hourStr !== 'string' || !h.hourStr) h.hourStr = String(hour).padStart(2, '0') + ':00';

@@ -1,3 +1,5 @@
+import { mergeForecastRecord } from './verification.js';
+
 // Journal is isolated from imported forecasts and the replaceable offline cache.
 let opening;
 function database() {
@@ -29,10 +31,14 @@ export function saveForecasts(records, today) {
   if(!records.length) return Promise.resolve();
   return transaction(['forecasts'],'readwrite',tx=>{
     const store=tx.objectStore('forecasts');
-    // Keep the FIRST forecast for a station date and calendar lead, including across tabs.
+    // Keep the FIRST eligible forecast for a station date and calendar lead, including across tabs.
     for (const row of records) {
-      const read=store.getKey(row.key);
-      read.onsuccess=()=>{ if(read.result===undefined)store.add(row); };
+      const read=store.get(row.key);
+      read.onsuccess=()=>{
+        const next=mergeForecastRecord(read.result,row,today);
+        if(next.action==='add')store.add(next.record);
+        else if(next.action==='put')store.put(next.record);
+      };
     }
     const cutoff=new Date(Date.parse(today)-365*86400000).toISOString().slice(0,10);
     const old=store.index('date').openKeyCursor(IDBKeyRange.upperBound(cutoff,true));

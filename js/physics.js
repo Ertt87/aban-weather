@@ -161,7 +161,11 @@ export function blendWindVectors(samples) {
             gustMph: null,
             windDeg: null,
             windDirShort: NO_DIRECTION.s,
-            windDirFull: NO_DIRECTION.f
+            windDirFull: NO_DIRECTION.f,
+            windSources: 0,
+            gustSources: 0,
+            gustCoverage: 0,
+            gustConsistent: false
         };
     }
 
@@ -171,6 +175,8 @@ export function blendWindVectors(samples) {
     let sumSpeed = 0;
     let sumGust = 0;
     let gustWeight = 0;
+    let gustSources = 0;
+    let perSampleConsistent = true;
     let maxGust = 0;
     let fallbackDeg = null;
     let maxDirWeight = -1;
@@ -201,6 +207,8 @@ export function blendWindVectors(samples) {
         if (gust !== null && gust >= 0) {
             sumGust += w * gust;
             gustWeight += w;
+            gustSources++;
+            if (gust + 1e-6 < speed) perSampleConsistent = false;
             maxGust = Math.max(maxGust, gust);
         }
         weightSum += w;
@@ -217,6 +225,8 @@ export function blendWindVectors(samples) {
     const windMs = +(sumSpeed / weightSum).toFixed(1);
     const gustMs = gustWeight ? +(0.75 * sumGust / gustWeight + 0.25 * maxGust).toFixed(1) : null;
     const comp = windDeg !== null ? degToCompass(windDeg) : NO_DIRECTION;
+    const gustCoverage = weightSum > 0 ? +(gustWeight / weightSum).toFixed(3) : 0;
+    const gustConsistent = Boolean(gustWeight > 0 && gustMs !== null && gustMs >= windMs && perSampleConsistent);
 
     return {
         windMs,
@@ -225,7 +235,11 @@ export function blendWindVectors(samples) {
         gustMph: msToMph(gustMs),
         windDeg,
         windDirShort: comp.s,
-        windDirFull: comp.f
+        windDirFull: comp.f,
+        windSources: valid.length,
+        gustSources,
+        gustCoverage,
+        gustConsistent
     };
 }
 

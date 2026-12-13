@@ -93,6 +93,8 @@ export function buildPentadSummary(days) {
             if (mMax !== null || mMin !== null) modelBreakdown[mId] = { maxC: mMax, minC: mMin };
         }
         const meanPhase = classifyPrecipPhase(meanC, Math.round(avg((d) => d.humidity ?? 70)), precipMm, avgAvailable(d => d.soil0C));
+        const snowKnown = chunk.filter((d) => Number.isFinite(d.snowDepthCm));
+        const snowDepthCm = snowKnown.length ? +Math.max(...snowKnown.map((d) => d.snowDepthCm)).toFixed(1) : null;
 
         pentads.push({
             id: first.id,
@@ -128,7 +130,8 @@ export function buildPentadSummary(days) {
             precipDay: complete && chunk.every(d => Number.isFinite(d.precipDay)) ? extreme('precipDay', Math.max) : null,
             precipDayType: meanC === null || precipMm === null ? null : meanPhase.potentialShortRu,
             precipPhase: precipMm === null || meanC === null ? null : meanPhase.phase,
-            snowDepthCm: +Math.max(...chunk.map((d) => d.snowDepthCm ?? 0)).toFixed(1),
+            snowDepthCm,
+            snowKnownDays: snowKnown.length,
             windMs: wind.windMs,
             windMph: wind.windMph,
             gustMs: extreme('gustMs', Math.max),
@@ -148,7 +151,7 @@ export function buildPentadSummary(days) {
                 soilEstimated: chunk.some((d) => d.dataQuality?.soilEstimated),
                 soilEstimatedByDepth: Object.fromEntries(['soil0C','soil6C','soil18C','soil54C'].map(key =>
                     [key, chunk.some(d => d.dataQuality?.soilEstimatedByDepth?.[key] ?? d.dataQuality?.soilEstimated)])),
-                snowEstimated: chunk.some((d) => d.dataQuality?.snowEstimated),
+                snowEstimated: snowKnown.some((d) => d.dataQuality?.snowEstimated),
                 humidityEstimated: chunk.some((d) => d.dataQuality?.humidityEstimated || !Number.isFinite(d.humidity)),
                 hasPressure: chunk.some((d) => toNum(d.pressureStationMm) !== null),
                 hasWindDirection: wind.windDeg !== null,

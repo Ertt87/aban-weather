@@ -69,7 +69,7 @@ export function surfaceConditions({ compHours, compDaily, rawArchiveDay, googleD
     const pObj = resolvePressure(
         toNum(rawArchiveDay?.surfacePressureHpa) ?? avgHourSurf ?? compSurf,
         toNum(rawArchiveDay?.pressureMslHpa) ?? avgHourMsl ?? compMsl,
-        (maxC + minC) / 2
+        dayMeanC ?? avgArr(realHours.map((h) => h.tempC)) ?? 0
     );
 
     const uv = Math.round(
