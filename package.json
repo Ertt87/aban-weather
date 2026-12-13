@@ -9,7 +9,8 @@
     "shell": "node tools/shell.mjs",
     "test": "node --test \"tests/*.test.mjs\"",
     "test:browser": "node tools/browser-tests.mjs",
-    "check": "node tools/shell.mjs --check && npm test && npm run test:browser"
+    "check": "node tools/shell.mjs --check && npm test && npm run test:browser",
+    "check:providers": "node tools/providers.mjs"
   },
   "devDependencies": {
     "playwright": "1.66.0",

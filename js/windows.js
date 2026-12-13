@@ -7,7 +7,7 @@ const NIGHT_LENGTH = 24 - SHIFT_END + SHIFT_START;
 
 // A missing hour must not pull in an earlier reading or the next available date.
 export function nightSlots(day, next) {
-    const consecutive = next?.hasForecast !== false &&
+    const consecutive = day.retainedAtIso === next?.retainedAtIso && next?.hasForecast !== false &&
         Date.parse(next?.isoDate) - Date.parse(day.isoDate) === 86400000;
     const evening = (day.hours || []).filter(h => h.hour >= SHIFT_END);
     const morning = consecutive ? (next.hours || []).filter(h => h.hour < SHIFT_START) : [];
@@ -49,7 +49,8 @@ function summarize(activeHours, expected, requireComplete) {
 export function nightSummary(day, next) {
     const slots = nightSlots(day, next);
     const summary = summarize(slots, NIGHT_LENGTH, true);
-    const reports = [day, next].flatMap(d => [
+    const sameOrigin = day.retainedAtIso === next?.retainedAtIso;
+    const reports = [day, sameOrigin ? next : null].flatMap(d => [
         ...(Array.isArray(d?.precipBlocks) ? d.precipBlocks : []),
         ...(d?.hours || []).map(h => h.precipInterval)
     ]);

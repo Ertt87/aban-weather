@@ -1,3 +1,4 @@
+import { hpaToMmHg, toFiniteNumber } from './physics.js';
 export const PRECIP_PHASE_LABELS = {
   dry: 'Сухо',
   rain: 'Дождь',
@@ -44,4 +45,17 @@ export function escapeHtml(val) {
 export function num(val, fallback = 0) {
   const n = typeof val === 'number' ? val : Number(val);
   return Number.isFinite(n) ? n : fallback;
+}
+
+// Units can be converted within a level. A measurement at a different height is not a fallback.
+export function pressureAt(record, mode) {
+  const sea = mode === 'msl';
+  const hpa = toFiniteNumber(sea ? record?.pressureMslHpa : record?.pressureStationHpa);
+  const mm = toFiniteNumber(sea ? record?.pressureMslMm : record?.pressureStationMm) ?? hpaToMmHg(hpa);
+  return {
+    mm, hpa, has: mm !== null,
+    label: sea ? 'Ур. моря' : '246м',
+    mmText: mm === null ? '—' : Math.round(mm) + ' мм',
+    hpaText: hpa === null ? '—' : Math.round(hpa) + ' гПа'
+  };
 }

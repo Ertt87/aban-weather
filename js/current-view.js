@@ -73,7 +73,7 @@ export function createCurrentView({ state, getAllDays, getTodayDay, format }) {
     $('currentWindDisplay').textContent = formatWind(cur.windMs, cur.windMph);
     $('currentGustSub').textContent = `Порывы ${formatWind(cur.gustMs, cur.gustMph)}`;
 
-    const phaseRu = PRECIP_PHASE_LABELS[cur.precipPhase] || cur.precipPhase || '—';
+    const phaseRu = cur.iconType === 'freezing-rain' ? 'Гололёд' : PRECIP_PHASE_LABELS[cur.precipPhase] || cur.precipPhase || '—';
     $('currentPrecipPhaseTag').textContent = phaseRu;
     $('currentPrecipPeriod').textContent = cur.precipPeriodLabel || 'Осадки и снег';
     $('currentPrecipProbDisplay').textContent = formatPrecip(cur.precipMm, cur.precipProb);
@@ -92,8 +92,8 @@ export function createCurrentView({ state, getAllDays, getTodayDay, format }) {
     $('pressureHpa').textContent = pPair.has ? pPair.hpaText : '';
     $('currentUvTag').textContent = `УФ: ${cur.uv ?? '—'}`;
 
-    const dp3 = toFiniteNumber(cur.deltaP3hMm);
-    const dp24 = toFiniteNumber(cur.deltaP24hMm);
+    const dp3 = toFiniteNumber(state.pressureMode === 'msl' ? cur.deltaMslP3hMm : cur.deltaP3hMm);
+    const dp24 = toFiniteNumber(state.pressureMode === 'msl' ? cur.deltaMslP24hMm : cur.deltaP24hMm);
     const dpEl = $('currentDeltaPBadge');
     dpEl.textContent = `ΔP3ч: ${formatSignedInt(dp3)} • ΔP24ч: ${formatSignedInt(dp24)}`;
     dpEl.className =

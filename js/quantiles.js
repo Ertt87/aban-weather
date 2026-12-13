@@ -25,7 +25,32 @@ function classifyEnsembleKey(key) {
   return null;
 }
 
-function addSixHourlyToDailyBuckets(sixHourly, byDate, source) {
+function createBucket() {
+  return { maxVals: [], minVals: [], precip: new Map(), windVals: [], sources: new Set() };
+}
+
+// A trajectory is local to one provider payload and one member. Compute the
+// rolling sums before discarding the member arrays. A missing day ends a run.
+function periodQuantiles(byDate, isoDate) {
+  const totals = new Map(byDate.get(isoDate).precip);
+  const windows = {};
+  for (let length = 2; length <= 5 && totals.size >= 2; length++) {
+    const end = new Date(Date.parse(isoDate) + (length - 1) * 86400000).toISOString().slice(0,10);
+    const next = byDate.get(end)?.precip;
+    if (!next) break;
+    for (const [id, sum] of totals) {
+      if (!next.has(id)) totals.delete(id);
+      else totals.set(id, sum + next.get(id));
+    }
+    if (totals.size >= 2) {
+      const values = [...totals.values()].sort((x,y) => x-y);
+      windows[length] = { end, count: totals.size, p75: round1(quantile(values, 0.75)) };
+    }
+  }
+  return windows;
+}
+
+function addSixHourlyToDailyBuckets(sixHourly, byDate, source, seriesId) {
   const times = sixHourly?.time;
   if (!Array.isArray(times) || !times.length) return;
 
@@ -83,15 +108,15 @@ function addSixHourlyToDailyBuckets(sixHourly, byDate, source) {
   for (const [isoDate, members] of dayMemberAcc.entries()) {
     let bucket = byDate.get(isoDate);
     if (!bucket) {
-      bucket = { maxVals: [], minVals: [], precipVals: [], windVals: [], sources: new Set() };
+      bucket = createBucket();
       byDate.set(isoDate, bucket);
     }
-    for (const m of members.values()) {
+    for (const [member, m] of members) {
       if (source && (m.max > -Infinity || m.min < Infinity)) bucket.sources.add(source);
       if (m.max > -Infinity) bucket.maxVals.push(m.max);
       if (m.min < Infinity) bucket.minVals.push(m.min);
       const amount = sumPrecipIntervals(m.precip, localHourStart(isoDate, 0), 24).mm;
-      if (amount !== null) bucket.precipVals.push(amount);
+      if (amount !== null) bucket.precip.set(seriesId + ':' + member, amount);
       if (m.wind > -Infinity) bucket.windVals.push(m.wind);
     }
   }
@@ -101,7 +126,7 @@ export function aggregateEnsembleQuantiles(entries) {
   const byDate = new Map();
   const sources = [];
 
-  for (const entry of entries || []) {
+  for (const [seriesId, entry] of (entries || []).entries()) {
     if (!entry || !entry.payload) continue;
     const { source, payload } = entry;
     if (source && !sources.includes(source)) sources.push(source);
@@ -112,26 +137,30 @@ export function aggregateEnsembleQuantiles(entries) {
       for (const [k, arr] of Object.entries(payload.daily)) {
         if (k === 'time' || !Array.isArray(arr)) continue;
         const field = classifyEnsembleKey(k);
-        if (field) keysByBucket.push([field, arr]);
+        if (field) keysByBucket.push([field, arr, k]);
       }
 
       for (let i = 0; i < times.length; i++) {
         const isoDate = String(times[i]).slice(0, 10);
         let bucket = byDate.get(isoDate);
         if (!bucket) {
-          bucket = { maxVals: [], minVals: [], precipVals: [], windVals: [], sources: new Set() };
+          bucket = createBucket();
           byDate.set(isoDate, bucket);
         }
-        for (const [field, arr] of keysByBucket) {
+        for (const [field, arr, key] of keysByBucket) {
           const val = arr[i];
           if (val !== null && val !== undefined && Number.isFinite(Number(val))) {
+            if (field === 'precipVals') {
+              if (val !== '' && Number(val) >= 0) bucket.precip.set(seriesId + ':' + key, Number(val));
+              continue;
+            }
             bucket[field].push(Number(val));
             if (source && (field === 'maxVals' || field === 'minVals')) bucket.sources.add(source);
           }
         }
       }
     } else if (payload.six_hourly && Array.isArray(payload.six_hourly.time)) {
-      addSixHourlyToDailyBuckets(payload.six_hourly, byDate, source);
+      addSixHourlyToDailyBuckets(payload.six_hourly, byDate, source, seriesId);
     }
   }
 
@@ -142,7 +171,7 @@ export function aggregateEnsembleQuantiles(entries) {
     const b = byDate.get(isoDate);
     const maxS = [...b.maxVals].sort((a, c) => a - c);
     const minS = [...b.minVals].sort((a, c) => a - c);
-    const pS = [...b.precipVals].sort((a, c) => a - c);
+    const pS = [...b.precip.values()].sort((a, c) => a - c);
     const wS = [...b.windVals].sort((a, c) => a - c);
 
     if (!maxS.length && !minS.length && !pS.length && !wS.length) continue;
@@ -186,6 +215,8 @@ export function aggregateEnsembleQuantiles(entries) {
       minP75C,
       minP90C,
       precipP50Mm,
+      precipMemberCount: pS.length,
+      precipWindows: periodQuantiles(byDate, isoDate),
       precipP75Mm,
       precipP90Mm,
       windP50Ms,
@@ -209,7 +240,12 @@ export function mergeQuantileFallback(primary, fallback) {
   const base = primary && Array.isArray(primary.dailyQuantiles) ? primary : { sources: [], dailyQuantiles: [] };
   const extra = fallback && Array.isArray(fallback.dailyQuantiles) ? fallback.dailyQuantiles : [];
   const covered = new Set(base.dailyQuantiles.map((d) => d.isoDate));
-  const added = extra.filter((d) => d && d.isoDate && !covered.has(d.isoDate));
+  const added = extra.filter((d) => d && d.isoDate && !covered.has(d.isoDate)).map(day => ({
+    ...day,
+    // A seasonal trajectory may only be used if all its days were actually selected.
+    precipWindows: Object.fromEntries(Object.entries(day.precipWindows || {}).filter(([, range]) =>
+      ![...covered].some(date => date >= day.isoDate && date <= range.end)))
+  }));
   if (!added.length) return base;
 
   const sources = [...(base.sources || [])];

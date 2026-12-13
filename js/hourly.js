@@ -1,6 +1,6 @@
 import { cToF, blendWindVectors, computeWetBulbC, classifyPrecipPhase, computeApparentTempC } from './physics.js';
 import { clamp, toNum, resolvePressure, weightedMean, weightedTrimmedMean } from './model-math.js';
-import { wmoCodeToWeather, reportedWeather, chooseWeather } from './weather.js';
+import { wmoCodeToWeather, reportedWeather, chooseWeather, isFreezingReport } from './weather.js';
 
 export function blendHours({ modelSourcesForDay, rawArchiveDay, compHours, zone, astronomy, mos, damping }) {
     const realHours = [];
@@ -51,7 +51,7 @@ export function blendHours({ modelSourcesForDay, rawArchiveDay, compHours, zone,
                 if (hr.windMs !== null) {
                     windSamples.push({
                         speedMs: hr.windMs,
-                        gustMs: hr.gustMs ?? hr.windMs * 1.6,
+                        gustMs: hr.gustMs,
                         dirDeg: hr.windDeg ?? null,
                         weight: ms.weight
                     });
@@ -73,7 +73,7 @@ export function blendHours({ modelSourcesForDay, rawArchiveDay, compHours, zone,
                 if (toNum(aHr.windMs) !== null) {
                     windSamples.push({
                         speedMs: toNum(aHr.windMs),
-                        gustMs: toNum(aHr.gustMs) ?? toNum(aHr.windMs) * 1.6,
+                        gustMs: toNum(aHr.gustMs),
                         dirDeg: toNum(aHr.windDeg),
                         weight: 1.0
                     });
@@ -91,7 +91,8 @@ export function blendHours({ modelSourcesForDay, rawArchiveDay, compHours, zone,
             }
 
             const weather = chooseWeather(weatherReports.sort((a, b) => b.weight - a.weight).map(r => r.weather));
-            if (weather) reportsByHour.set(h, weather);
+            if (weather) reportsByHour.set(h, weatherReports.some(r => isFreezingReport(r.weather))
+                ? { ...weather, freezingReported: true } : weather);
             const mm = weightedMean(precipEntries);
             const prob = weightedMean(probEntries);
             const precipMm = mm === null ? null : +Math.max(0, mm).toFixed(2);
@@ -132,6 +133,7 @@ export function blendHours({ modelSourcesForDay, rawArchiveDay, compHours, zone,
                 windMs: wind.windMs,
                 windMph: wind.windMph,
                 gustMs: wind.gustMs,
+                gustReported: Number.isFinite(wind.gustMs),
                 windDeg: wind.windDeg,
                 windDirShort: wind.windDirShort,
                 pressureStationMm: pObj.stationMm,
@@ -140,7 +142,7 @@ export function blendHours({ modelSourcesForDay, rawArchiveDay, compHours, zone,
                 pressureMslHpa: pObj.mslHpa,
                 cloudCoverPct, cloudEstimated: !cloudEntries.length,
                 soil0C, soilEstimated: !soilEntries.length,
-                weather,
+                weather: reportsByHour.get(h) || null,
                 iconType: weather ? weather.icon : precipMm > 0 && phaseObj.phase === 'freezing_rain' ? 'freezing-rain' : precipMm > 0 && phaseObj.phase === 'sleet' ? 'sleet' : wMeta.icon
             });
         }

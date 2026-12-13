@@ -157,7 +157,7 @@ export function createStripView({ state, getSelectedPeriodDays, visiblePage, for
           </div>
           <div class="mt-1">
             <div class="text-xs font-extrabold ${isSelected ? 'text-sky-300' : 'text-white'}">${escapeHtml(day.dayShort)}, ${escapeHtml(day.dateStr)}</div>
-            <div class="text-[10px] font-mono text-slate-400 truncate">${night ? 'Ночь 20–08 ч' : escapeHtml(day.label || '')}</div>
+            <div class="text-[10px] font-mono text-slate-400 truncate">${day.retainedAtIso ? 'Из прежнего прогноза' : night ? 'Ночь 20–08 ч' : escapeHtml(day.label || '')}</div>
           </div>
           <div class="my-2 flex items-center justify-center">${getWeatherSvg(iconName || 'unknown', 'w-11 h-11')}</div>
           ${storm ? `<div class="text-xs text-amber-300">${escapeHtml(state.timeWindow === 'night' ? day.nextNightCond : day.dayCond)}</div>` : ''}

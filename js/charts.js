@@ -1,3 +1,4 @@
+import { pressureAt } from './display.js';
 import { MODEL_META, TIME_WINDOWS, hasEnsembleRange, temperatureRangeLabel } from './station.js';
 import { cToF, msToMph, formatSignedC } from './physics.js';
 
@@ -717,7 +718,15 @@ export function renderDiurnalChart(containerEl, day, uiState = {}, onSelectHour 
     if (!day) return renderEmptySvg(containerEl, 'Выберите сутки для почасового профиля');
     if (day.hasForecast === false) return renderEmptySvg(containerEl, 'Нет прогноза');
 
-    const hours = Array.isArray(day.hours) ? day.hours : [];
+    const input = Array.isArray(day.hours) ? day.hours : [];
+    const night = uiState?.timeWindow === 'night';
+    const reported = new Map(input.map(slot => [slot.hour,slot]));
+    // Keep each hour on its real grid, including gaps and midnight. These placeholders
+    // are display-only and never contribute temperatures or precipitation.
+    const hours = input.length ? Array.from({ length: night ? 12 : 24 }, (_, i) => {
+        const hour = (i + (night ? 20 : 0)) % 24;
+        return reported.get(hour) ?? { hour, hourStr: String(hour).padStart(2,'0') + ':00' };
+    }) : [];
     if (day.zone === 'subseasonal' && hours.length < 2 && hasEnsembleRange(day)) {
         return renderSubseasonalDailyRangeCard(containerEl, day, uiState);
     }
@@ -799,7 +808,7 @@ export function renderDiurnalChart(containerEl, day, uiState = {}, onSelectHour 
     });
 
     // Daylight shading via sunriseHour..sunsetHour
-    const sr = toNum(day?.astronomy?.sunriseHour);
+    const sr = night ? null : toNum(day?.astronomy?.sunriseHour);
     const ss = toNum(day?.astronomy?.sunsetHour);
     let daylightBandSvg = '';
     if (sr !== null && ss !== null && ss > sr && count > 1) {
@@ -1340,6 +1349,7 @@ export function renderPrecipSnowChart(containerEl, days, uiState = {}, onSelectD
     const snowTop = 214;
     const snowBottom = 264;
 
+    const hasP75 = days.some(d => Number.isFinite(d.precipP75Mm));
     const precipVals = [];
     const snowVals = [];
     for (const d of days) {
@@ -1390,7 +1400,7 @@ export function renderPrecipSnowChart(containerEl, days, uiState = {}, onSelectD
     }));
 
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="group" aria-label="Осадки по фазам, квантиль P75, влажность и снежный покров">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="group" aria-label="Осадки по фазам, влажность и снежный покров">
             <defs>
                 <linearGradient id="aban-precip-snow-grad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
@@ -1406,7 +1416,7 @@ export function renderPrecipSnowChart(containerEl, days, uiState = {}, onSelectD
                 <rect x="${padL + 242}" y="10" width="9" height="9" rx="2" fill="#34d399"/><text x="${padL + 256}" y="18" fill="#cbd5e1">Дождь</text>
                 <line x1="${padL + 306}" y1="14.5" x2="${padL + 322}" y2="14.5" stroke="#a78bfa" stroke-width="2.2"/><text x="${padL + 327}" y="18" fill="#cbd5e1">Влажн.%</text>
                 <line x1="${padL + 392}" y1="14.5" x2="${padL + 408}" y2="14.5" stroke="#38bdf8" stroke-width="2.4"/><text x="${padL + 413}" y="18" fill="#cbd5e1">Покров, см</text>
-                <line x1="${padL + 494}" y1="9" x2="${padL + 494}" y2="20" stroke="#e2e8f0" stroke-width="1.6"/><line x1="${padL + 489}" y1="9" x2="${padL + 499}" y2="9" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round"/><text x="${padL + 505}" y="18" fill="#cbd5e1">P75 осадков</text>
+                ${hasP75 ? `<line x1="${padL + 494}" y1="9" x2="${padL + 494}" y2="20" stroke="#e2e8f0" stroke-width="1.6"/><line x1="${padL + 489}" y1="9" x2="${padL + 499}" y2="9" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round"/><text x="${padL + 505}" y="18" fill="#cbd5e1">P75 осадков</text>` : ''}
                 ${hasSnowEstimate ? `<line x1="${padL + 590}" y1="14.5" x2="${padL + 606}" y2="14.5" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="4 3"/><text x="${padL + 611}" y="18" fill="#fcd34d">≈ сезонная оценка</text>` : ''}
             </g>
 
@@ -1532,9 +1542,7 @@ export function renderWindPressureChart(containerEl, days, uiState = {}, onSelec
         if (wv !== null) windVals.push(wv);
         if (gv !== null) windVals.push(gv);
 
-        const pv = pressureMode === 'msl'
-            ? toNum(d.pressureMslMm ?? d.pressureStationMm ?? d.pressureMm)
-            : toNum(d.pressureStationMm ?? d.pressureMm ?? d.pressureMslMm);
+        const pv = pressureAt(d, pressureMode).mm;
         if (pv !== null) pressVals.push(pv);
     }
 
@@ -1556,9 +1564,7 @@ export function renderWindPressureChart(containerEl, days, uiState = {}, onSelec
         return v !== null ? { x: xCoords[i], y: getWindY(v), val: v } : null;
     });
     const pressPts = days.map((d, i) => {
-        const pv = pressureMode === 'msl'
-            ? toNum(d.pressureMslMm ?? d.pressureStationMm ?? d.pressureMm)
-            : toNum(d.pressureStationMm ?? d.pressureMm ?? d.pressureMslMm);
+        const pv = pressureAt(d, pressureMode).mm;
         return pv !== null ? { x: xCoords[i], y: getPressY(pv), val: Math.round(pv) } : null;
     });
 
@@ -1626,7 +1632,7 @@ export function renderWindPressureChart(containerEl, days, uiState = {}, onSelec
 
                 // Rapid baric jump |ΔP24| >= 6 mmHg. For a pentad the item already carries its sharpest
                 // daily change; a difference between neighbouring 5-day means is not a 24-hour jump.
-                let deltaP = toNum(d.deltaP24hMm);
+                let deltaP = toNum(pressureMode === 'msl' ? d.deltaMslP24hMm : d.deltaP24hMm);
                 if (deltaP === null && !isPentadItem(d) && i > 0 && pp && pressPts[i - 1]) {
                     deltaP = pp.val - pressPts[i - 1].val;
                 }

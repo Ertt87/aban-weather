@@ -44,7 +44,9 @@ export const ABAN_COORDS = {
 };
 
 export const STORAGE_KEYS = {
+    WORK: 'aban_work_profiles_v1',
     CACHE_V4: 'aban_weather_cache_v4',
+    NEAR_RESERVE: 'aban_near_72h_v1',
     GOOGLE_API_KEY: 'aban_wn3_api_key',
     LEGACY_API_KEY: 'aban_google_wn3_api_key',
     PREFS: 'aban_ui_prefs_v4',

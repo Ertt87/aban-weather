@@ -1,3 +1,4 @@
+import { updateNightWeather } from './sequence.js';
 import { nightSummary } from './windows.js';
 import { ABAN_COORDS, STORAGE_KEYS, missingForecastDay, OM_MODELS, getAbanNowParts } from './station.js';
 
@@ -202,6 +203,8 @@ export function sanitizeDataset(raw) {
     }
     // Legacy v4 confidence percentages were derived solely from the lead time.
     day.confidencePct = null;
+    // Legacy daily upper bounds could have been estimated by multiplication.
+    if (!(day.precipMemberCount >= 2)) day.precipP75Mm = null;
     if (day.hasForecast === false) return true;
     // Old blended snapshots do not identify whether the stored hour was a start or an end.
     if (day.precipTimeBasis !== 'interval-start') {
@@ -257,6 +260,7 @@ export function sanitizeDataset(raw) {
         summary.nextNightStats.sumPrecipMm = null;
       }
       Object.assign(day, summary);
+      updateNightWeather(day, clean.days[i+1]);
     }
   }
   // Before hourly provenance was recorded, daily estimates could leak into the current block.
@@ -327,6 +331,23 @@ export function setApiKey(key = '') {
   return clean;
 }
 
+function reserveNearForecast(store,dataset) {
+  if (dataset.importedSnapshot || dataset.isPartial || !String(dataset.sourceType).startsWith('live_')) return;
+  const days = dataset.days.filter(d => d.hasForecast && !d.isArchive && d.offsetFromToday >= 0 && d.offsetFromToday <= 2);
+  if (!days.some(d => !d.retainedAtIso)) return;
+  const { sourceType, sourceLabel, receivedAtIso } = dataset;
+  try {
+    store.setItem(STORAGE_KEYS.NEAR_RESERVE,JSON.stringify({ version: 4, days, sourceType, sourceLabel, receivedAtIso }));
+  } catch { /* The primary record is already durable. Never evict it for a backup. */ }
+}
+
+export function loadNearReserve() {
+  try {
+    const raw = getStore().getItem(STORAGE_KEYS.NEAR_RESERVE);
+    return raw ? sanitizeDataset(JSON.parse(raw)) : null;
+  } catch { return null; }
+}
+
 export function saveDatasetCache(dataset) {
   if (!dataset || typeof dataset !== 'object' || !Array.isArray(dataset.days) || !dataset.days.length) {
     return { ok: false, bytes: 0, kb: 0 };
@@ -346,6 +367,7 @@ export function saveDatasetCache(dataset) {
 
   try {
     store.setItem(STORAGE_KEYS.CACHE_V4, json);
+    reserveNearForecast(store,dataset);
     return { ok: true, bytes, kb: +(bytes / 1024).toFixed(1), savedAtIso, savedAtLabel };
   } catch (_) {
     // Evict LRU archive slices and MOS / companion caches if storage quota is tight, then retry
@@ -355,6 +377,7 @@ export function saveDatasetCache(dataset) {
       store.removeItem(STORAGE_KEYS.COMPANION_CACHE);
       store.removeItem(LEGACY_CACHE_KEY);
       store.setItem(STORAGE_KEYS.CACHE_V4, json);
+      reserveNearForecast(store,dataset);
       return { ok: true, bytes, kb: +(bytes / 1024).toFixed(1), savedAtIso, savedAtLabel };
     } catch (_) {
       return { ok: false, bytes, kb: +(bytes / 1024).toFixed(1), error: 'QuotaExceededError' };
@@ -388,6 +411,7 @@ export function clearDatasetCache({ includeArchive = false, includeMos = false }
   const store = getStore();
   try {
     store.removeItem(STORAGE_KEYS.CACHE_V4);
+    store.removeItem(STORAGE_KEYS.NEAR_RESERVE);
     store.removeItem(LEGACY_CACHE_KEY);
     if (includeArchive) store.removeItem(STORAGE_KEYS.ARCHIVE_LRU);
     if (includeMos) {
@@ -399,12 +423,14 @@ export function clearDatasetCache({ includeArchive = false, includeMos = false }
 
 export function getCacheStats() {
   const store = getStore();
+  let rawReserve = null;
   let rawCache = null;
   let rawArchive = null;
   let rawMos = null;
   let rawCompanion = null;
   try {
     rawCache = store.getItem(STORAGE_KEYS.CACHE_V4);
+    rawReserve = store.getItem(STORAGE_KEYS.NEAR_RESERVE);
     rawArchive = store.getItem(STORAGE_KEYS.ARCHIVE_LRU);
     rawMos = store.getItem(STORAGE_KEYS.MOS_CACHE);
     rawCompanion = store.getItem(STORAGE_KEYS.COMPANION_CACHE);
@@ -426,7 +452,7 @@ export function getCacheStats() {
   const cacheBytes = byteLength(rawCache);
   const archiveBytes = byteLength(rawArchive);
   const mosBytes = byteLength(rawMos) + byteLength(rawCompanion);
-  const totalBytes = cacheBytes + archiveBytes + mosBytes;
+  const totalBytes = cacheBytes + archiveBytes + mosBytes + byteLength(rawReserve);
   const safeText = (v) => (typeof v === 'string' && v ? sanitizeString(v) : null);
 
   return {
@@ -551,9 +577,7 @@ function writeArchiveLruList(list) {
       trimmed = trimmed.slice(0, -1);
     }
   }
-  try {
-    store.removeItem(STORAGE_KEYS.ARCHIVE_LRU);
-  } catch (_) {}
+  // setItem is atomic. Keep the previous list if even the new slice alone would not fit.
   return false;
 }
 
@@ -571,24 +595,27 @@ export function saveArchiveSlice(key, data) {
   return data;
 }
 
-export function loadArchiveSlice(key, maxAgeMs = null) {
+export function readArchiveEntry(key, maxAgeMs = null) {
   if (!key) return null;
   const list = readArchiveLruList();
   const idx = list.findIndex((entry) => entry.key === key);
   if (idx === -1) return null;
 
   const entry = list[idx];
-  if (maxAgeMs !== null && Number.isFinite(maxAgeMs) && Date.now() - (entry.savedAtMs || 0) > maxAgeMs) {
-    const remaining = list.filter((_, i) => i !== idx);
-    writeArchiveLruList(remaining);
-    return null;
-  }
+  const stale = Number.isFinite(maxAgeMs) && Date.now() - entry.savedAtMs > maxAgeMs;
+  // Reading an expired slice is not an eviction. Keep it until a replacement is durable.
+  if (stale) return { ...entry, stale };
 
   // Promote accessed slice to MRU head
   const updated = { ...entry, lastAccessMs: Date.now() };
   const reordered = [updated, ...list.filter((_, i) => i !== idx)];
   writeArchiveLruList(reordered);
-  return entry.data;
+  return { ...updated, stale };
+}
+
+export function loadArchiveSlice(key, maxAgeMs = null) {
+  const entry = readArchiveEntry(key, maxAgeMs);
+  return entry && !entry.stale ? entry.data : null;
 }
 
 export function saveMosCache(payload) {
@@ -656,4 +683,13 @@ export function loadMosCache(maxAgeMs = 60 * 60 * 1000) {
   } catch (_) {
     return null;
   }
+}
+
+export function workProfile(operation, limits) {
+  const key = STORAGE_KEYS.WORK + '_' + operation;
+  const store = getStore();
+  try {
+    if (limits) store.setItem(key, JSON.stringify(limits));
+    return JSON.parse(store.getItem(key) || 'null');
+  } catch { return null; }
 }

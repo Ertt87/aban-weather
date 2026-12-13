@@ -45,7 +45,7 @@ export function roundOne(value) {
 
 export function ensembleWind(row) {
     const speed = toNum(row?.windP50Ms);
-    return windSpeedOnly(speed, speed === null ? null : roundOne(Math.max(speed * 1.5, row.windP90Ms ?? speed * 1.8)));
+    return windSpeedOnly(speed, null);
 }
 
 export function diffOrNull(a, b) {

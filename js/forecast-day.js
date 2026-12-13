@@ -3,7 +3,7 @@ import { cToF, classifyPrecipPhase, detectBasinInversion, NO_DIRECTION, computeA
 import { localHourStart, localParts, precipInterval } from './precipitation.js';
 import { formatDateMeta } from './calendar.js';
 import { clamp, toNum, roundOne, normCdf } from './model-math.js';
-import { UNKNOWN_CONDITION, reportedWeather, stormPriority, chooseWeather, weatherLabel } from './weather.js';
+import { UNKNOWN_CONDITION, reportedWeather, isFreezingReport, stormPriority, chooseWeather, weatherLabel } from './weather.js';
 import { getModelWeight } from './calibration.js';
 import { blendHours } from './hourly.js';
 import { blendDay } from './daily-blend.js';
@@ -87,6 +87,7 @@ export function buildZoneDayRecord({
             const precs = [...hourlyMap.values()].map((x) => x.precipMm).filter((v) => v !== null);
             if (temps.length) {
                 modelBreakdown[modelId] = {
+                    temperatureHours: temps.length,
                     maxC: +Math.max(...temps).toFixed(1),
                     minC: +Math.min(...temps).toFixed(1),
                     precipMm: precs.length === 24 ? +precs.reduce((a, b) => a + b, 0).toFixed(2) : null,
@@ -177,6 +178,10 @@ export function buildZoneDayRecord({
 
     const gDaily = googleData?.dailyByDate?.get(isoDate);
     const weightedSources = [...modelSourcesForDay].sort((a, b) => b.weight - a.weight);
+    const freezingReported = [gDaily?.dayWeather, gDaily?.nightWeather,
+        reportedWeather(rawArchiveDay?.weatherCode, 'Архив'),
+        ...weightedSources.map(m => reportedWeather(m.dailyRec?.weatherCode, m.modelId)),
+        ...reportsByHour.values()].some(w => isFreezingReport(w) || w?.freezingReported);
     const dailyWeather = (night) => {
         const t = night ? minC : maxC;
         const google = night ? gDaily?.nightWeather : gDaily?.dayWeather;
@@ -184,11 +189,11 @@ export function buildZoneDayRecord({
             reportedWeather(rawArchiveDay?.weatherCode, 'Архив', t, night),
             ...weightedSources.map(m => reportedWeather(m.dailyRec?.weatherCode, m.modelId, t, night))
         ];
-        const hourlyStorms = [...reportsByHour].filter(([h, w]) => (h < 8 || h >= 20) === night && stormPriority(w)).map(([, w]) => w);
+        const hourlyStorms = [...reportsByHour].filter(([h, w]) => (h < 8 || h >= 20) === night && (stormPriority(w) || isFreezingReport(w))).map(([, w]) => w);
         // Daily WMO is the worst condition in 24 hours. It has no night-time stamp.
         const eligibleDaily = night ? dailyReports.filter(w => !stormPriority(w)) : dailyReports;
         const reported = chooseWeather([google, ...hourlyStorms, ...eligibleDaily]);
-        if (reported && stormPriority(reported) && dailyReports.includes(reported)) {
+        if (reported && (stormPriority(reported) || isFreezingReport(reported)) && dailyReports.includes(reported)) {
             return { ...reported, dailyOnly: true };
         }
         if (reported) return reported;
@@ -215,6 +220,10 @@ export function buildZoneDayRecord({
         if (slot.isSynthetic && reported) {
             slot.weather = reported;
             slot.iconType = reported.icon;
+        }
+        if (reported?.freezingReported || isFreezingReport(reported)) {
+            slot.estimatedPrecipPhase = slot.precipPhase;
+            slot.precipPhase = 'freezing_rain';
         }
     }
     const nightHours = hours.filter((h) => h.hour >= 20 || h.hour <= 7);
@@ -282,6 +291,9 @@ export function buildZoneDayRecord({
         precipNightType: nightPhase.potentialShortRu,
         precipMm,
         precipP75Mm,
+        precipMemberCount: ensQ?.precipMemberCount ?? null,
+        precipProb5mm: ensQ?.precipMemberCount >= 2 ? ensQ.probPrecipOver5 ?? null : null,
+        precipWindows: ensQ?.precipWindows ?? null,
         rainMm: dayMeanC === null ? toNum(rawArchiveDay?.rainMm) : rainMm,
         snowMm: dayMeanC === null ? null : snowMm,
         snowDepthCm: +Number(snowDepthCm).toFixed(1),
@@ -323,6 +335,7 @@ export function buildZoneDayRecord({
         probFrostBelowMinus20,
         probSnowOver5mm,
         dataQuality: {
+            freezingReported,
             estimateDayCondition: Boolean(wDay.estimateFromPeriod),
             estimateNightCondition: Boolean(wNight.estimateFromPeriod),
             roadRiskInputsAvailable: zone !== 'subseasonal' && (modelSourcesForDay.some(coversRoadRisk) || rawArchiveDay?.roadRiskInputsAvailable === true),

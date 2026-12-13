@@ -1,3 +1,4 @@
+import { parseGoogleWeather } from './google-weather.js';
 import { openMeteoHourSlots } from './precipitation.js';
 import { addDaysIso, diffDaysIso } from './calendar.js';
 import { ABAN_COORDS, OM_MODELS, getAbanNowParts } from './station.js';
@@ -8,7 +9,7 @@ import {
   saveMosCache,
   loadCompanionCache,
   saveCompanionCache,
-  loadArchiveSlice,
+  readArchiveEntry,
   saveArchiveSlice,
 } from './storage.js';
 
@@ -200,7 +201,13 @@ async function fetchGooglePaginated(endpoint, baseParams, extraParams, arrayFiel
     if (pageToken) {
       params.set('pageToken', pageToken);
     }
-    const json = await fetchJsonWithTimeout(`https://weather.googleapis.com/v1/${endpoint}?${params.toString()}`, signal);
+    let json;
+    try {
+      json = await fetchJsonWithTimeout('https://weather.googleapis.com/v1/' + endpoint + '?' + params, signal);
+    } catch (error) {
+      if (!collected.length || signal?.aborted) throw error;
+      return { items: collected, incomplete: true, status: error.status };
+    }
     const items = Array.isArray(json?.[arrayField]) ? json[arrayField] : [];
     if (items.length) {
       collected.push(...items);
@@ -210,7 +217,7 @@ async function fetchGooglePaginated(endpoint, baseParams, extraParams, arrayFiel
     if (!pageToken) break;
   }
 
-  return collected.slice(0, maxItems);
+  return { items: collected.slice(0, maxItems), incomplete: !!pageToken && collected.length < maxItems };
 }
 
 async function fetchGoogleWeatherBundle(apiKey, signal) {
@@ -224,20 +231,31 @@ async function fetchGoogleWeatherBundle(apiKey, signal) {
     fetchGooglePaginated('history/hours:lookup', baseParams, { hours: 24, pageSize: 24 }, 'historyHours', 2, 24, signal),
   ]);
 
-  if (curRes.status === 'rejected' && daysRes.status === 'rejected') {
-    throw new Error(daysRes.reason?.message || curRes.reason?.message || 'Google Weather API error');
-  }
-  if (daysRes.status === 'rejected') {
-    throw new Error(daysRes.reason?.message || 'Google Weather days lookup failed');
-  }
-
-  return {
-    current: curRes.status === 'fulfilled' ? curRes.value : null,
-    forecastDays: daysRes.value || [],
-    forecastHours: hoursRes.status === 'fulfilled' ? hoursRes.value : [],
-    historyHours: histRes.status === 'fulfilled' ? histRes.value : [],
+  if (signal?.aborted) throw signal.reason;
+  const data = {
+    current: curRes.value || null,
+    forecastDays: daysRes.value?.items || [],
+    forecastHours: hoursRes.value?.items || [],
+    historyHours: histRes.value?.items || [],
     latencyMs: Math.round(performance.now() - t0),
   };
+  // Validate actual forecast rows, not just HTTP status, and never count history as forecast.
+  const parsed = parseGoogleWeather({ ...data, historyHours: [] });
+  const results = { current: curRes, daily: daysRes, hourly: hoursRes, history: histRes };
+  const sizes = { current: data.current?.temperature?.degrees != null ? 1 : 0,
+    daily: parsed.dailyByDate.size, hourly: parsed.hourlyByDate.size, history: data.historyHours.length };
+  const endpoints = {};
+  for (const [key, res] of Object.entries(results)) {
+    const code = res.reason?.status || res.value?.status;
+    const failed = res.status === 'rejected';
+    const status = failed ? 'ошибка' : !sizes[key] ? 'нет данных' : res.value?.incomplete ? 'частично' : 'OK';
+    endpoints[key] = status + (code ? ' HTTP ' + code : '');
+  }
+  const detail = Object.entries(endpoints).map(([key, status]) => key + ' · ' + status).join(', ');
+  const hasForecast = sizes.daily + sizes.hourly > 0;
+  if (!hasForecast && !sizes.current && !sizes.history) throw new Error(detail);
+  return { data: { ...data, hasForecast }, detail, endpoints, fromCache: false,
+    degraded: Object.values(endpoints).some(status => status !== 'OK') };
 }
 
 export async function testGoogleApiKey(apiKey) {
@@ -615,6 +633,7 @@ async function runTimedChannel(id, enabled, fn, disabledReason = 'Отключё
         channel: {
           id,
           label,
+          ...(out.endpoints ? { endpoints: out.endpoints } : {}),
           status: out.degraded ? 'partial' : out.fromCache ? 'cached' : 'ok',
           latencyMs,
           error: null,
@@ -764,15 +783,15 @@ export async function fetchAllWeatherSources({
   if (signal?.aborted) throw signal.reason;
   const bundle = assembleBundle(false);
 
-  if (mode === 'google_wn3' && hasGoogleKey && !bundle.google) {
-    throw new Error(bundle.errors.google || 'Google Weather API недоступен');
+  if (mode === 'google_wn3' && hasGoogleKey && !bundle.google?.hasForecast) {
+    throw new Error(bundle.errors.google || bundle.channels.google.detail || 'Google Weather API недоступен');
   }
   if (
     shouldOpenMeteo &&
     !bundle.openMeteoMulti &&
     !bundle.metNo?.properties?.timeseries?.length &&
     !bundle.ensemble35?.dailyQuantiles?.length &&
-    !bundle.google
+    !bundle.google?.hasForecast
   ) {
     throw new Error(bundle.errors.openMeteoMulti || bundle.errors.openMeteoCompanion || 'Нет связи с метеосерверами');
   }
@@ -781,7 +800,7 @@ export async function fetchAllWeatherSources({
 }
 
 // ============================================================================
-// CUSTOM ARCHIVE RANGE (ERA5-Land 1940+ SEAMLESSLY STITCHED WITH RECENT 14 DAYS)
+// CUSTOM ARCHIVE RANGE (OPEN-METEO HISTORICAL BEST MATCH SEAMLESSLY STITCHED WITH RECENT 14 DAYS)
 // ============================================================================
 const ARCHIVE_DAILY_VARS = [
   'weather_code',
@@ -943,6 +962,7 @@ export function normalizeDailyFromPayload(payload, isRecentForecast = false, min
     results.push({
       isoDate,
       zone: 'archive',
+      archiveProvider: isRecentForecast ? 'open_meteo_recent_best_match' : 'open_meteo_archive_best_match',
       confidencePct: null,
       maxC,
       minC,
@@ -973,7 +993,7 @@ export function normalizeDailyFromPayload(payload, isRecentForecast = false, min
   return results;
 }
 
-async function fetchEra5Segment(startIso, endIso, includeHourly, signal) {
+async function fetchHistoricalSegment(startIso, endIso, includeHourly, signal) {
   const attemptFetch = async (endDateIso, withHourly) => {
     const params = new URLSearchParams({
       latitude: String(ABAN_COORDS.lat),
@@ -995,7 +1015,7 @@ async function fetchEra5Segment(startIso, endIso, includeHourly, signal) {
     return await attemptFetch(endIso, includeHourly);
   } catch (err) {
     if (err.status === 400) {
-      // Retry with 2-day earlier cutoff (in case ERA5 lag is >5 days) and/or daily-only
+      // Retry with 2-day earlier cutoff (in case archive lag is >5 days) and/or daily-only
       const saferEnd = addDaysIso(endIso, -2);
       if (saferEnd >= startIso) {
         try {
@@ -1031,6 +1051,14 @@ async function fetchRecentArchiveSegment(signal) {
   return fetchJsonWithTimeout(`https://api.open-meteo.com/v1/forecast?${params.toString()}`, signal);
 }
 
+function archiveLabel(days) {
+  const sources = new Set(days.map(day => day.archiveProvider));
+  const labels = [];
+  if (sources.has('open_meteo_archive_best_match')) labels.push('Архив Open-Meteo Best Match');
+  if (sources.has('open_meteo_recent_best_match')) labels.push('Оперативный архив Best Match');
+  return labels.join(' + ') || 'Архив Open-Meteo · модель не указана';
+}
+
 export async function fetchCustomArchiveRange(rawStartIso, rawEndIso, { signal, offline = false } = {}) {
   if (signal?.aborted) throw signal.reason;
   const todayIso = getAbanTodayIso(0);
@@ -1047,44 +1075,48 @@ export async function fetchCustomArchiveRange(rawStartIso, rawEndIso, { signal, 
   const cacheKey = `interval-start:${startIso}__${endIso}`;
   const recentWindowStart = getAbanTodayIso(-13);
   const ttlMs = endIso >= recentWindowStart ? RECENT_ARCHIVE_TTL_MS : null;
-  const cached = loadArchiveSlice(cacheKey, ttlMs);
-  if (cached) {
-    return cached;
-  }
+  const entry = readArchiveEntry(cacheKey, ttlMs);
+  const cached = entry && Array.isArray(entry.data?.days) && entry.data.days.length ? {
+    ...entry.data, fromCache: true, savedAtMs: entry.savedAtMs, stale: entry.stale,
+    sourceLabel: archiveLabel(entry.data.days)
+  } : null;
+  if (cached && (offline || !cached.stale)) return cached;
 
   if (offline) throw new Error('В кэше нет выбранного периода. Выберите сетевой источник для загрузки.');
-  const era5SafeEnd = getAbanTodayIso(-5);
+  const historicalCutoff = getAbanTodayIso(-5);
   const spanDays = diffDaysIso(endIso, startIso) + 1;
   const includeHourly = spanDays <= 45;
 
-  const needEra5 = startIso <= era5SafeEnd;
-  const era5EndIso = endIso <= era5SafeEnd ? endIso : era5SafeEnd;
+  const needHistorical = startIso <= historicalCutoff;
+  const historicalEnd = endIso <= historicalCutoff ? endIso : historicalCutoff;
   // Fetch the following midnight's end-stamped amount for the last requested 23:00 slot.
-  const era5RequestEnd = includeHourly && era5EndIso < era5SafeEnd ? addDaysIso(era5EndIso, 1) : era5EndIso;
-  const needRecent = endIso > era5SafeEnd || endIso >= recentWindowStart;
+  const historicalRequestEnd = includeHourly && historicalEnd < historicalCutoff ? addDaysIso(historicalEnd, 1) : historicalEnd;
+  const needRecent = endIso > historicalCutoff || endIso >= recentWindowStart;
 
-  const [era5Res, recentRes] = await Promise.allSettled([
-    needEra5 ? fetchEra5Segment(startIso, era5RequestEnd, includeHourly, signal) : Promise.resolve(null),
+  const [historicalResult, recentRes] = await Promise.allSettled([
+    needHistorical ? fetchHistoricalSegment(startIso, historicalRequestEnd, includeHourly, signal) : Promise.resolve(null),
     needRecent ? fetchRecentArchiveSegment(signal) : Promise.resolve(null),
   ]);
 
   if (signal?.aborted) throw signal.reason;
-  if (needEra5 && era5Res.status === 'rejected' && (!needRecent || recentRes.status === 'rejected')) {
-    throw era5Res.reason;
+  if (needHistorical && historicalResult.status === 'rejected' && (!needRecent || recentRes.status === 'rejected')) {
+    if (cached) return cached;
+    throw historicalResult.reason;
   }
-  if (!needEra5 && needRecent && recentRes.status === 'rejected') {
+  if (!needHistorical && needRecent && recentRes.status === 'rejected') {
+    if (cached) return cached;
     throw recentRes.reason;
   }
 
   const dayMap = new Map();
 
-  if (era5Res.status === 'fulfilled' && era5Res.value) {
-    for (const d of normalizeDailyFromPayload(era5Res.value, false, startIso, endIso)) {
+  if (historicalResult.status === 'fulfilled' && historicalResult.value) {
+    for (const d of normalizeDailyFromPayload(historicalResult.value, false, startIso, endIso)) {
       dayMap.set(d.isoDate, d);
     }
   }
 
-  // Seamlessly stitch recent forecast days (past 14 days) where ERA5 ends or has nulls
+  // Seamlessly stitch recent forecast days (past 14 days) where the historical archive ends or has nulls
   if (recentRes.status === 'fulfilled' && recentRes.value) {
     for (const d of normalizeDailyFromPayload(recentRes.value, true, startIso, endIso)) {
       if (!dayMap.has(d.isoDate)) {
@@ -1097,15 +1129,11 @@ export async function fetchCustomArchiveRange(rawStartIso, rawEndIso, { signal, 
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, day]) => day);
 
+  // A failed or incomplete refresh must never evict more complete offline coverage.
+  if (cached && cached.days.some(day => !dayMap.has(day.isoDate))) return cached;
   const result = {
-    startIso,
-    endIso,
-    sourceLabel: needEra5 && needRecent
-      ? 'ERA5-Land + Оперативный архив (14 дн.)'
-      : needEra5
-        ? 'Архив ERA5-Land (Open-Meteo)'
-        : 'Оперативный архив (14 дн.)',
-    days,
+    startIso, endIso, sourceLabel: archiveLabel(days), days,
+    savedAtMs: Date.now(), fromCache: false, stale: false,
   };
 
   // Cache slice in 5-slot LRU if reasonably sized (<350 KB)

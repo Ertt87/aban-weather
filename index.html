@@ -11,12 +11,12 @@
   <!-- Defence in depth: no inline or third-party scripts, network only to the weather APIs, frames only for the lazy Windy radar -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://weather.googleapis.com https://api.open-meteo.com https://previous-runs-api.open-meteo.com https://ensemble-api.open-meteo.com https://seasonal-api.open-meteo.com https://archive-api.open-meteo.com https://air-quality-api.open-meteo.com https://api.met.no; frame-src https://embed.windy.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <meta name="description" content="Оперативное метеотабло п. Абан (Красноярский край, ВМО 29485): Супер-Ансамбль WeatherNext 3 + Open-Meteo, архив ERA5-Land с 1940 г., 35-дневный вероятностный прогноз и полевые метрики." />
+  <meta name="description" content="Оперативное метеотабло п. Абан (Красноярский край, ВМО 29485): Супер-Ансамбль WeatherNext 3 + Open-Meteo, архив Open-Meteo Best Match с 1940 г., 35-дневный вероятностный прогноз и полевые метрики." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icon.svg" />
   <link rel="stylesheet" href="./css/styles.css" />
-  <title>Абан <span class="brand-weather">Метео</span></title>
+  <title>Абан Метео</title>
 </head>
 <body>
   <!-- PWA Update Notification Banner -->
@@ -316,6 +316,7 @@
   <!-- Main Content -->
   <main id="main" class="app-main">
     <!-- SECTION 1: Current Weather & Dynamic Control Milestone -->
+    <div id="retainedWarning" class="coverage-notice" role="status" hidden></div>
     <section id="sec-now" tabindex="-1" class="section-anchor hero-grid">
       <!-- Current Weather Card -->
       <div class="glass-panel panel-pad now-panel">
@@ -496,7 +497,7 @@
           <span class="status-dot text-sky-400"></span>
           <span>Ближайшие 6 часов</span>
         </h2>
-        <span class="badge-mono">Выберите час для подробностей</span>
+        <button id="openWorkPanel" type="button" class="toggle-chip" aria-controls="workPanel">Окна работ →</button>
       </div>
       <div id="upcomingHours" class="upcoming-hours"></div>
     </section>
@@ -580,7 +581,7 @@
           <div class="sub-card p-3 flex flex-col gap-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span class="font-bold uppercase tracking-wider text-slate-300">2. Произвольные даты (1940 – +35д)</span>
-              <span id="archiveLoadHint" class="text-[11px] font-mono text-slate-400">ERA5-Land + Прогноз</span>
+              <span id="archiveLoadHint" class="text-[11px] font-mono text-slate-400">Архив Best Match + прогноз</span>
             </div>
 
             <div class="date-range-grid">
@@ -751,6 +752,7 @@
         </div>
       </div>
 
+      <p id="daySourceNote" class="text-xs text-slate-300" hidden></p>
       <!-- 24h Diurnal Chart & Selected Hour Telemetry Bar -->
       <div class="sub-card p-3 flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -801,7 +803,7 @@
           <div class="sub-card p-4 flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between text-xs font-mono uppercase tracking-wider font-bold text-amber-300">
-                <span>☀️ Дневной интервал (08–20ч)</span>
+                <span id="dayIntervalTitle">Дневная смена · 08–20 ч</span>
                 <span>Max T°</span>
               </div>
               <div class="mt-3 flex items-center gap-3">
@@ -811,6 +813,7 @@
                   <div id="inspectorDayTempSub" class="text-xs font-mono text-slate-400">--</div>
                 </div>
               </div>
+              <p id="shiftCoverage" class="text-xs text-amber-300" hidden></p>
               <p id="inspectorDayCond" class="text-sm font-bold text-slate-100 mt-2.5" style="margin-bottom:0.2rem">--</p>
               <p id="inspectorAstroSummary" class="text-xs font-mono text-amber-300" style="margin:0">Восход/закат: --</p>
             </div>
@@ -894,7 +897,7 @@
           <div id="opsDieselDetail" class="text-xs text-slate-300">--</div>
         </div>
         <div id="opsGroundCard" class="ops-card">
-          <div class="text-[11px] font-mono uppercase text-emerald-300 font-bold">🚜 Почва 0–54 см и Проходимость</div>
+          <div class="text-[11px] font-mono uppercase text-emerald-300 font-bold">Температура грунта · 0–54 см</div>
           <div id="opsGroundLabel" class="text-sm font-extrabold text-white">--</div>
           <div id="opsGroundDetail" class="text-xs text-slate-300">--</div>
         </div>
@@ -904,6 +907,50 @@
           <div id="opsInversionDetail" class="text-xs text-slate-300">--</div>
         </div>
       </div>
+    </section>
+
+    <section id="fieldTools" class="section-anchor glass-panel panel-pad" aria-label="Планирование и проверка">
+      <details id="workPanel" class="field-tool">
+        <summary>Окна для работ <span class="tool-hint">Ближайшие 48–72 часа</span></summary>
+        <p class="field-help">Укажите свои ограничения для Абана. Сравниваются только полные часы со следующего часа по местному времени. Совпадение с условиями не подтверждает безопасность работ или проходимость грунта.</p>
+        <form id="workForm">
+          <div class="tool-grid">
+            <label class="operation-field">Операция<select id="workOperation" class="date-input"></select></label>
+            <label>Горизонт<select name="horizon" class="date-input"><option value="48">48 часов</option><option value="72">72 часа</option></select></label>
+            <label>Подряд, ч<input class="date-input" type="number" name="duration" min="1" max="72" required /></label>
+            <label>От, °C<input class="date-input" type="number" name="minC" step="any" required /></label>
+            <label>До, °C<input class="date-input" type="number" name="maxC" step="any" required /></label>
+            <label>Осадки до, мм/ч<input class="date-input" name="rain" type="number" step="any" min="0" required /></label>
+            <label>Порывы до, м/с<input class="date-input" name="gust" type="number" step="any" min="0" required /></label>
+            <label>Ветер до, м/с<input class="date-input" name="wind" type="number" step="any" min="0" placeholder="Не учитывать" /></label>
+            <label>Влажность от, %<input class="date-input" name="humidity" type="number" step="any" min="0" max="100" placeholder="Не учитывать" /></label>
+          </div>
+          <button type="submit" class="btn-action btn-action--primary">Найти интервалы</button>
+        </form>
+        <p id="workCoverage" class="field-help" role="status"></p>
+        <div id="workResults" class="tool-results"></div>
+      </details>
+      <details id="skillPanel" class="field-tool">
+        <summary>Проверка по наблюдениям <span class="tool-hint">Местный журнал · 1–7 дней</span></summary>
+        <p class="field-help">При открытом приложении сохраняется первый полученный сетевой прогноз на каждую будущую дату и срок. Хранение на устройстве до года. Для сравнения загрузите проверенные наблюдения за полные сутки по Абану. Данные модели и MOS фактом не считаются.</p>
+        <div class="tool-grid">
+          <label>Источник фактов<select id="skillStation" class="date-input"><option value="29485">Абан · ВМО 29485</option><option value="local">Своя станция</option></select></label>
+          <label>Срок прогноза<select id="skillLead" class="date-input"></select></label>
+          <label class="operation-field">Показатель<select id="skillMetric" class="date-input"></select></label>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button id="loadFacts" class="btn-action btn-action--primary" type="button">Загрузить наблюдения</button>
+          <input hidden id="observationsFile" type="file" accept=".json,application/json" />
+          <button id="factsExample" class="btn-action" type="button">Шаблон JSON</button>
+          <button id="downloadJournal" class="btn-action" type="button">Скачать журнал</button>
+          <button id="clearJournal" class="btn-action" type="button">Очистить журнал</button>
+        </div>
+        <p class="field-help">Шаблон содержит пустые поля. Введите проверенные наблюдения и замените <code>unchecked</code> на <code>checked</code>. Пропуски оставьте <code>null</code>. Для одной и той же станции повторная загрузка даты заменяет её значения.</p>
+        <p id="journalMessage" role="status" class="field-help"></p>
+        <p id="skillCoverage" class="field-help"></p>
+        <div id="skillResults"></div>
+        <p class="field-help">Срок — разница календарных дат в Абане. MAE — средняя абсолютная ошибка, смещение — прогноз минус факт, RMSE — среднеквадратичная ошибка. Сравнивайте модели за одинаковые даты. Проверка наблюдений остаётся за владельцем файла.</p>
+      </details>
     </section>
 
     <!-- SECTION 4: 4 Analytical Charts & Field Matrix -->
@@ -951,7 +998,7 @@
             <span class="text-rose-400">■ Гололёд</span>
             <span class="text-emerald-300">■ Дождь</span>
             <span class="text-sky-300">▬ Снежный покров (см)</span>
-            <span class="text-slate-300">┬ P75 осадков</span>
+            <span class="text-slate-300" id="precipRangeLegend">┬ P75 осадков</span>
           </div>
           <span id="precipChartDynamicSummary" class="text-slate-400">Осадки и снежный покров</span>
         </div>

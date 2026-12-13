@@ -328,11 +328,15 @@ const scenarios = {
     await page.locator('#refreshDataBtn').click();
     await status(page, 'АНСАМБЛЬ');
     assert.match(await text('activeSourceBadge'), /Ансамбль Open-Meteo/);
-    assert.equal(await text('todayMaxBadge'), '—');
+    assert.equal(await text('todayMaxBadge'), '+7.0°C');
+    assert.match(await text('retainedWarning'), /прежнего прогноза/);
+    assert.equal(JSON.parse(await stored(page)).dataset.days.find(d=>d.isoDate===today).maxC,7);
     await checkRange();
     await page.evaluate(() => { sessionStorage.providersDown = '1'; });
     await page.reload();
     await status(page, 'КЭШ');
+    assert.equal(await text('todayMaxBadge'), '+7.0°C');
+    assert.match(await text('retainedWarning'),/прежнего прогноза/);
     await checkRange();
     await page.evaluate(key => {
       const record = JSON.parse(localStorage.getItem(key));

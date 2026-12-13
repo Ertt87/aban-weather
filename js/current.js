@@ -62,7 +62,7 @@ export function currentConditions({ days, todayIso, currentHour, receivedAtIso, 
         if (gWs !== null) {
             curWindSamples.push({
                 speedMs: gWs,
-                gustMs: parseGoogleSpeedMs(gCur.wind?.gust) ?? gWs * 1.6,
+                gustMs: parseGoogleSpeedMs(gCur.wind?.gust),
                 dirDeg: toNum(gCur.wind?.direction?.degrees),
                 weight: gw
             });
@@ -76,7 +76,7 @@ export function currentConditions({ days, todayIso, currentHour, receivedAtIso, 
         if (toNum(omCur.wind_speed_10m) !== null) {
             curWindSamples.push({
                 speedMs: toNum(omCur.wind_speed_10m),
-                gustMs: toNum(omCur.wind_gusts_10m) ?? toNum(omCur.wind_speed_10m) * 1.6,
+                gustMs: toNum(omCur.wind_gusts_10m),
                 dirDeg: toNum(omCur.wind_direction_10m),
                 weight: 0.45
             });
@@ -161,6 +161,7 @@ export function currentConditions({ days, todayIso, currentHour, receivedAtIso, 
         windMs: curWind.windMs,
         windMph: curWind.windMph,
         gustMs: curWind.gustMs,
+        gustReported: Number.isFinite(curWind.gustMs),
         gustMph: curWind.gustMph,
         windDeg: curWind.windDeg,
         windDirShort: curWind.windDirShort,
@@ -187,6 +188,8 @@ export function currentConditions({ days, todayIso, currentHour, receivedAtIso, 
         pressureStationMm: curPress.stationMm,
         pressureMslHpa: curPress.mslHpa,
         pressureMslMm: curPress.mslMm,
+        deltaMslP3hMm: diffOrNull(curPress.mslMm, (currentHour >= 3 ? todayDay : yesterdayDay)?.hours?.[(currentHour+21)%24]?.pressureMslMm),
+        deltaMslP24hMm: diffOrNull(curPress.mslMm, yesterdayDay?.hours?.[currentHour]?.pressureMslMm),
         deltaP3hMm: diffOrNull(curPress.stationMm, p3hAgoMm),
         deltaP24hMm: diffOrNull(curPress.stationMm, p24hAgoMm),
         uv: Math.round(toNum(gCur?.uvIndex) ?? todayDay?.uv ?? 0),

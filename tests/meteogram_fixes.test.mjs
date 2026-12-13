@@ -576,7 +576,7 @@ test('static: settings dialog owns the page, and an auto-corrected date range sa
 
   // Date range: the correction notice is applied at the end, not overwritten by the default hint
   assert.equal(/hint\.textContent = 'Диапазон скорректирован/.test(appJs), false);
-  assert.match(appJs, /hint\.textContent = notice \? notice\.text : 'ERA5-Land \+ Прогноз';/);
+  assert.match(appJs, /hint\.textContent = notice \? notice\.text : 'Архив Best Match \+ прогноз';/);
   assert.match(appJs, /«С даты» сдвинута на/);
   assert.match(appJs, /«По дату» сдвинута на/);
 });

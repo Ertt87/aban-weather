@@ -46,7 +46,12 @@ export function buildPentadSummary(days) {
         const completeSum = field => complete && chunk.every(d => Number.isFinite(d[field]))
             ? +chunk.reduce((sum, d) => sum + d[field], 0).toFixed(2) : null;
         const precipMm = completeSum('precipMm');
-        const precipP75Mm = completeSum('precipP75Mm');
+        const period = first.precipWindows?.[n];
+        const continuous = complete && chunk.every((d,j) =>
+            Date.parse(d.isoDate) === Date.parse(first.isoDate) + j * 86400000 &&
+            d.retainedAtIso === first.retainedAtIso);
+        const precipP75Mm = !continuous ? null : n === 1 ? first.precipP75Mm ?? null :
+            period?.end === last.isoDate && period.count >= 2 && Number.isFinite(period.p75) ? period.p75 : null;
         const snowMm = completeSum('snowMm');
         const rainMm = completeSum('rainMm');
 
@@ -70,11 +75,11 @@ export function buildPentadSummary(days) {
 
         // Sharpest day-to-day pressure change inside the period (signed). A first-to-last
         // difference over five days is not a 24-hour jump and must not be labelled as one.
-        let peakDeltaP = null;
-        for (const d of chunk) {
-            const dp = toNum(d.deltaP24hMm);
-            if (dp !== null && (peakDeltaP === null || Math.abs(dp) > Math.abs(peakDeltaP))) peakDeltaP = dp;
+        function peakDelta(key) {
+            const values = chunk.map(day => toNum(day[key])).filter(Number.isFinite);
+            return values.reduce((best, value) => best === null || Math.abs(value) > Math.abs(best) ? value : best, null);
         }
+        const peakDeltaP = peakDelta('deltaP24hMm');
 
         // Per-model mean Max / Min so the model lines survive pentad grouping
         const modelBreakdown = {};
@@ -114,9 +119,10 @@ export function buildPentadSummary(days) {
             climMaxC: avg((d) => d.climMaxC),
             climMinC: avg((d) => d.climMinC),
             climAnomalyC: avgAvailable(d => d.climAnomalyC),
-            humidity: Math.round(avg((d) => d.humidity ?? 70)),
+            humidity: avgAvailable(d => d.humidity, 0),
             precipMm,
             precipP75Mm,
+            precipMemberCount: precipP75Mm === null ? null : period?.count ?? first.precipMemberCount,
             snowMm,
             rainMm,
             precipDay: complete && chunk.every(d => Number.isFinite(d.precipDay)) ? extreme('precipDay', Math.max) : null,
@@ -136,13 +142,14 @@ export function buildPentadSummary(days) {
             dewPointC: avgAvailable(d => d.dewPointC),
             pressureStationMm: avgAvailable((d) => d.pressureStationMm, 0),
             pressureMslMm: avgAvailable((d) => d.pressureMslMm, 0),
+            deltaMslP24hMm: peakDelta('deltaMslP24hMm'),
             deltaP24hMm: peakDeltaP !== null ? Math.round(peakDeltaP) : null,
             dataQuality: {
                 soilEstimated: chunk.some((d) => d.dataQuality?.soilEstimated),
                 soilEstimatedByDepth: Object.fromEntries(['soil0C','soil6C','soil18C','soil54C'].map(key =>
                     [key, chunk.some(d => d.dataQuality?.soilEstimatedByDepth?.[key] ?? d.dataQuality?.soilEstimated)])),
                 snowEstimated: chunk.some((d) => d.dataQuality?.snowEstimated),
-                humidityEstimated: chunk.some((d) => d.dataQuality?.humidityEstimated),
+                humidityEstimated: chunk.some((d) => d.dataQuality?.humidityEstimated || !Number.isFinite(d.humidity)),
                 hasPressure: chunk.some((d) => toNum(d.pressureStationMm) !== null),
                 hasWindDirection: wind.windDeg !== null,
                 ensembleBacked: chunk.some((d) => d.dataQuality?.ensembleBacked !== false)

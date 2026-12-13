@@ -43,7 +43,7 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         if (d?.windMs !== null && d?.windMs !== undefined) {
             windDaySamples.push({
                 speedMs: d.windMs,
-                gustMs: d.gustMs ?? d.windMs * 1.65,
+                gustMs: d.gustMs,
                 dirDeg: d.windDeg ?? null,
                 weight: ms.weight
             });
@@ -57,7 +57,7 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         if (toNum(rawArchiveDay.windMs) !== null) {
             windDaySamples.push({
                 speedMs: toNum(rawArchiveDay.windMs),
-                gustMs: toNum(rawArchiveDay.gustMs) ?? toNum(rawArchiveDay.windMs) * 1.6,
+                gustMs: toNum(rawArchiveDay.gustMs),
                 dirDeg: toNum(rawArchiveDay.windDeg),
                 weight: 1.0
             });
@@ -78,7 +78,8 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
     let maxQ;
     let minQ;
     let precipMm;
-    let precipP75Mm;
+    // A multiplier of the point forecast is not an ensemble percentile.
+    const precipP75Mm = ensQ?.precipMemberCount === 1 ? null : toNum(ensQ?.precipP75Mm);
     let windObj;
 
     if (zone === 'subseasonal') {
@@ -120,7 +121,6 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
 
         const rawPrecip = toNum(ensQ?.precipP50Mm) ?? weightedMean(precipEntries);
         precipMm = rawPrecip === null ? null : +(Math.max(0, alpha * rawPrecip + (1 - alpha) * clim.climPrecipMm)).toFixed(1);
-        precipP75Mm = precipMm === null ? toNum(ensQ?.precipP75Mm) : +(Math.max(precipMm, toNum(ensQ?.precipP75Mm) ?? precipMm * 1.6)).toFixed(1);
         windObj = windDaySamples.length ? blendWindVectors(windDaySamples) : ensembleWind(ensQ);
     } else if (zone === 'extended_ensemble') {
         const t = clamp((offsetFromToday - 10) / 5, 0, 1);
@@ -152,7 +152,6 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         const ensPrecip = toNum(ensQ?.precipP50Mm);
         const blendedPrecip = detPrecip !== null && ensPrecip !== null ? wDet * detPrecip + (1 - wDet) * ensPrecip : detPrecip ?? ensPrecip;
         precipMm = blendedPrecip === null ? null : +Math.max(0, blendedPrecip).toFixed(2);
-        precipP75Mm = precipMm === null ? toNum(ensQ?.precipP75Mm) : +(Math.max(precipMm, toNum(ensQ?.precipP75Mm) ?? precipMm * 1.5)).toFixed(1);
         windObj = windDaySamples.length ? blendWindVectors(windDaySamples) : ensembleWind(ensQ);
     } else {
         // Archive or Deterministic (0..9)
@@ -189,7 +188,6 @@ export function blendDay({ modelSourcesForDay, rawArchiveDay, mos, damping, real
         const dailyPrecipMean = weightedMean(precipEntries);
         const dailyTotal = dailyPrecipMean ?? hourSumPrecip ?? toNum(ensQ?.precipP50Mm);
         precipMm = dailyTotal === null ? null : +Math.max(0, dailyTotal).toFixed(2);
-        precipP75Mm = precipMm === null ? toNum(ensQ?.precipP75Mm) : +(Math.max(precipMm, toNum(ensQ?.precipP75Mm) ?? (isArchive ? precipMm : precipMm * 1.3))).toFixed(1);
 
         if (windDaySamples.length) {
             windObj = blendWindVectors(windDaySamples);

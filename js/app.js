@@ -1,8 +1,9 @@
+import { createPlanningView } from './planning-view.js';
 import { addDaysIso } from './calendar.js';
 import { pageFor, previousDays, canGroup } from './period.js';
 import { prepareForecast, commitForecast } from './refresh.js';
 import { emptyForecast, abanTimeText, calendarDaysAt, fallbackSnapshot, snapshotTimeText } from './snapshot.js';
-import { $, escapeHtml, num, ZONE_BADGE_META, getZoneMeta } from './display.js';
+import { $, escapeHtml, num, ZONE_BADGE_META, getZoneMeta, pressureAt } from './display.js';
 import { createCurrentView, hasCurrentWeather } from './current-view.js';
 import { createInspectorView } from './inspector-view.js';
 import { createStripView } from './strip-view.js';
@@ -20,6 +21,7 @@ import {
   setApiKey,
   saveDatasetCache,
   loadDatasetCache,
+  loadNearReserve,
   clearDatasetCache,
   getCacheStats,
   exportDatasetJson,
@@ -125,6 +127,7 @@ const state = {
 // ============================================================================
 // View components share unit-aware formatting. Only the controller owns network and storage effects.
 // ============================================================================
+const planning = createPlanningView(state);
 const format = { formatWind, formatTemp, formatTempCompact, formatTempSecondary, formatSoilCompact,
   formatPrecip, formatSnowCm, formatSignedInt, formatShiftPrecip, getPressurePair };
 const { renderCurrentConditions, renderUpcomingHours } = createCurrentView({ state, getAllDays, getTodayDay, format });
@@ -229,25 +232,7 @@ function formatSignedInt(val, unit = 'мм') {
  * instead of a plausible-looking default.
  */
 function getPressurePair(obj) {
-  const isMsl = state.pressureMode === 'msl';
-  const mm = toFiniteNumber(
-    isMsl
-      ? obj?.pressureMslMm ?? obj?.pressureStationMm ?? obj?.pressureMm
-      : obj?.pressureStationMm ?? obj?.pressureMm ?? obj?.pressureMslMm
-  );
-  const hpa = toFiniteNumber(
-    isMsl
-      ? obj?.pressureMslHpa ?? obj?.pressureStationHpa ?? obj?.pressureHpa
-      : obj?.pressureStationHpa ?? obj?.pressureHpa ?? obj?.pressureMslHpa
-  );
-  return {
-    mm,
-    hpa,
-    has: mm !== null,
-    label: isMsl ? 'Ур. моря' : '246м',
-    mmText: mm !== null ? `${Math.round(mm)} мм` : '—',
-    hpaText: hpa !== null ? `${Math.round(hpa)} гПа` : '—',
-  };
+  return pressureAt(obj, state.pressureMode);
 }
 
 function markAllAnalyticsTabsDirty() {
@@ -383,7 +368,7 @@ function applyPeriodPreset(presetKey, { silent = false } = {}) {
 }
 
 // ============================================================================
-// ARBITRARY DATE RANGE + LAZY ERA5 ARCHIVE FETCH (1940-01-01 .. +35d)
+// ARBITRARY DATE RANGE + LAZY BEST MATCH ARCHIVE FETCH (1940-01-01 .. +35d)
 // ============================================================================
 function hasMissingArchiveDates(startIso, endIso, todayIso) {
   const cappedEnd = endIso < todayIso ? endIso : todayIso;
@@ -403,7 +388,7 @@ function cancelArchiveRequest() {
   archiveRequest = null;
   const hint = $('archiveLoadHint');
   if (hint) {
-    hint.textContent = 'ERA5-Land + Прогноз';
+    hint.textContent = 'Архив Best Match + прогноз';
     hint.className = 'text-[11px] font-mono text-slate-400';
   }
 }
@@ -464,7 +449,7 @@ async function handleCustomDateRangeChange(changedSide) {
     const { signal } = archiveRequest;
     let archiveResult;
     if (hint) {
-      hint.textContent = `⏳ Загрузка архива ERA5 (${startIso} .. ${fetchEnd})...`;
+      hint.textContent = `⏳ Загрузка архива Open-Meteo (${startIso} .. ${fetchEnd})...`;
       hint.className = 'text-[11px] font-mono text-sky-300';
     }
     try {
@@ -476,7 +461,7 @@ async function handleCustomDateRangeChange(changedSide) {
         hint.textContent = `❌ Ошибка архива: ${err?.message || 'нет связи'}`;
         hint.className = 'text-[11px] font-mono text-rose-300';
       }
-      showToast(`Не удалось загрузить архив ERA5: ${err?.message || 'офлайн'}`);
+      showToast(`Не удалось загрузить архив Open-Meteo: ${err?.message || 'офлайн'}`);
       return;
     } finally {
       if (!signal.aborted) archiveRequest = null;
@@ -484,17 +469,20 @@ async function handleCustomDateRangeChange(changedSide) {
 
     if (archiveResult?.days?.length) {
       state.dataset = mergeArchiveDaysIntoDataset(state.dataset, archiveResult);
+      const cachedAt = archiveResult.fromCache && Number.isFinite(archiveResult.savedAtMs)
+        ? ' · ' + (archiveResult.stale ? 'устаревший кэш' : 'из кэша') + ' · ' +
+          snapshotTimeText({cacheSavedAtIso: new Date(archiveResult.savedAtMs).toISOString()}) : '';
       if (hint) {
-        hint.textContent = `✅ Загружено суток архива: ${archiveResult.days.length}${notice ? ` • ${notice.text}` : ''}`;
+        hint.textContent = `${archiveResult.sourceLabel}${cachedAt} · Загружено суток архива: ${archiveResult.days.length}${notice ? ` • ${notice.text}` : ''}`;
         hint.className = `text-[11px] font-mono ${notice?.cls === 'text-amber-300' ? 'text-amber-300' : 'text-emerald-300'}`;
       }
-      showToast(`Архив ERA5-Land: добавлено ${archiveResult.days.length} сут.`);
+      showToast(`${archiveResult.sourceLabel}${cachedAt} · добавлено ${archiveResult.days.length} сут.`);
     } else if (hint) {
       hint.textContent = notice?.text || 'Нет архивных данных за этот период';
       hint.className = `text-[11px] font-mono ${notice?.cls || 'text-slate-400'}`;
     }
   } else if (hint) {
-    hint.textContent = notice ? notice.text : 'ERA5-Land + Прогноз';
+    hint.textContent = notice ? notice.text : 'Архив Best Match + прогноз';
     hint.className = `text-[11px] font-mono ${notice ? notice.cls : 'text-slate-400'}`;
   }
   if (notice?.cls === 'text-amber-300') showToast(notice.text);
@@ -578,13 +566,17 @@ async function refreshWeatherData(showNotice = true) {
 
   // Applied twice at most: once for the fast partial slice (core forecast in ~1–2 s),
   // then for the complete bundle when the slow channels (soil / snow, 35-day ensemble) land.
+  const reserve = loadNearReserve();
   const applyBundle = (rawBundle) => {
     if (signal.aborted) return null;
 
-    const selection = prepareForecast(rawBundle, state.snapshotOrigin === 'file' ? null : state.dataset);
+    const selection = prepareForecast(rawBundle, state.snapshotOrigin === 'file' ? null : state.dataset, reserve);
     if (!selection) return null;
     Object.assign(state, commitForecast(selection, saveDatasetCache, loadDatasetCache));
-    if (!rawBundle.isPartial) state.lastFetchMs = Date.now();
+    if (!rawBundle.isPartial) {
+      state.lastFetchMs = Date.now();
+      void planning.capture(selection.forecast);
+    }
 
     if (state.activePreset !== 'custom') {
       applyPeriodPreset(state.activePreset, { silent: true });
@@ -606,7 +598,7 @@ async function refreshWeatherData(showNotice = true) {
     });
 
     const unified = applyBundle(rawBundle);
-    if (unified && showNotice && !state.storageWarning) {
+    if (unified && showNotice && !state.storageWarning && !unified.days.some(d => d.retainedAtIso)) {
       showToast(`Обновлено: ${unified.sourceLabel} (${unified.latencyMs} мс)`);
     }
   } catch (err) {
@@ -738,6 +730,11 @@ function renderHeader() {
       ? 'Нет свежего прогноза'
       : `${snapshotTimeText(ds)}${state.snapshotOrigin === 'live' ? pendTag : state.isLoading ? ' • Обновление…' : ''}`;
   }
+  const restored = ds.days.filter(d => d.retainedAtIso && d.isoDate >= state.clock.isoDate);
+  const warningNear = $('retainedWarning');
+  warningNear.hidden = !restored.length;
+  warningNear.textContent = restored.length ? 'Обновление частичное. Из прежнего прогноза: ' +
+    restored.map(d => (d.dateStr || d.isoDate) + ' (' + snapshotTimeText({receivedAtIso:d.retainedAtIso}) + ')').join(', ') : '';
   const alertBtn = $('channelsAlertBtn');
   if (alertBtn) {
     alertBtn.setAttribute('aria-label', 'Диагностика. Каналов с проблемами — ' + problemCount);
@@ -1093,6 +1090,7 @@ function renderAnalyticsTab(tabKey) {
     drawChart($('tempChartWrapper'), renderTempEnsembleChart);
   } else if (tabKey === 'precip') {
     $('precipChartDynamicSummary').textContent = !days.length ? 'Нет прогноза' : `Сумма осадков: ${days.length === calendar.length && days.every(d => Number.isFinite(d.precipMm)) ? formatPrecip(sumMm) : '—'} • Пик снега: ${Math.max(...days.map((d) => d.snowDepthCm ?? 0)).toFixed(1)} см`;
+    $('precipRangeLegend').hidden = !(usePentad ? pentads : days).some(d => Number.isFinite(d.precipP75Mm));
     drawChart($('precipChartWrapper'), renderPrecipSnowChart);
   } else if (tabKey === 'wind') {
     $('windChartDynamicSummary').textContent = !days.length ? 'Нет прогноза' : `Пик: ${peakWind.dateStr} — ${formatWind(peakWind.windMs)} (пор. ${formatWind(peakWind.gustMs)})`;
@@ -1276,11 +1274,11 @@ function renderChartSelectionSummary() {
     body = [
       `осадки ${formatPrecip(item.precipMm)}${p75 !== null ? ` (P75 ${p75.toFixed(1)} мм)` : ''}`,
       `снег ${formatSnowCm(item.snowDepthCm, dq.snowEstimated)} см${dq.snowEstimated ? ' (сезонная оценка)' : ''}`,
-      `влажность ${dq.humidityEstimated ? '—' : `${Math.round(num(item.humidity))}%`}`,
+      `влажность ${dq.humidityEstimated || !Number.isFinite(item.humidity) ? '—' : `${Math.round(item.humidity)}%`}`,
     ].join(' • ');
   } else if (state.activeTab === 'wind') {
     const pPair = getPressurePair(item);
-    const dp = toFiniteNumber(item.deltaP24hMm);
+    const dp = toFiniteNumber(state.pressureMode === 'msl' ? item.deltaMslP24hMm : item.deltaP24hMm);
     body = [
       `ветер ${formatWind(item.windMs, item.windMph)} (пор. ${formatWind(item.gustMs, item.gustMph)}) ${item.windDirShort || '—'}`,
       pPair.has
@@ -1301,7 +1299,7 @@ function renderChartSelectionSummary() {
       `сезонная оценка ${formatTempCompact(item.climMinC)}…${formatTempCompact(item.climMaxC)}`,
     ].filter(Boolean).join(' • ');
   }
-  el.textContent = `${head} • ${body}`;
+  el.textContent = `${head} • ${body}` + (day.retainedAtIso ? ' · прежний прогноз · ' + snapshotTimeText({receivedAtIso:day.retainedAtIso}) : '');
   el.title = el.textContent;
 }
 
@@ -1692,9 +1690,10 @@ function buildTelegramSummaryText() {
   const lines = [
     `🌦️ *п. Абан • ВМО ${ABAN_COORDS.wmoId}* (${ABAN_COORDS.lat}°N, ${ABAN_COORDS.lon}°E, 246 м)`,
     `📡 Источник: ${ds.sourceLabel || 'Снимок прогноза'} | ${snapshotTimeText(ds)}`,
+    $('retainedWarning').textContent || null,
     ds.mos?.summaryRu ? `🎯 ${ds.mos.summaryRu}` : null,
     hasCurrent ? `🌡️ ${currentLabel}: *${formatSignedC(cur.tempC)}* (ощущ. ${formatSignedC(cur.feelsC)}, Tw ${formatSignedC(cur.wetBulbC)}), ${cur.condRu || '—'}` : 'Нет данных о текущей погоде',
-    hasCurrent ? `💨 Ветер: ${wind(cur.windMs)} (пор. ${wind(cur.gustMs)}) ${cur.windDirShort || ''} | 🧭 Давл. (${pPair.label}): ${pPair.mmText} (Δ24ч ${formatSignedInt(cur.deltaP24hMm)})` : null,
+    hasCurrent ? `💨 Ветер: ${wind(cur.windMs)} (пор. ${wind(cur.gustMs)}) ${cur.windDirShort || ''} | 🧭 Давл. (${pPair.label}): ${pPair.mmText} (Δ24ч ${formatSignedInt(state.pressureMode === 'msl' ? cur.deltaMslP24hMm : cur.deltaP24hMm)})` : null,
     hasCurrent ? `🌱 Почва 0/6/18/54см${cur.soilEstimated ? ' (≈ оценка)' : ''}: ${formatSignedC(cur.soil0C)} / ${formatSignedC(cur.soil6C)} / ${formatSignedC(cur.soil18C)} / ${formatSignedC(cur.soil54C)} | ❄️ Снег: ${formatSnowCm(cur.snowDepthCm, cur.snowEstimated)} см${cur.snowEstimated ? ' (сезонная оценка)' : ''}` : null,
     `📅 Период (${firstDay.dateStr}–${lastDay.dateStr}, ${periodDays.length} сут., ${winCfg.shortLabel}):`,
     ...periodDays.slice(0, 10).map((d) => d.hasForecast === false ? `• ${d.dayShort} ${d.dateStr}: Нет прогноза` :
@@ -1878,6 +1877,7 @@ function updateAllViews() {
   renderHeader();
   renderCurrentConditions();
   renderUpcomingHours();
+  planning.refresh();
   renderFiltersAndKpis();
   renderForecastStrip();
   renderDayInspector();

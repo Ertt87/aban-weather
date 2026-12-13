@@ -1,3 +1,4 @@
+import { snapshotTimeText } from './snapshot.js';
 import { $, escapeHtml, num, PRECIP_PHASE_LABELS, isClimatologyOnlyDay, getZoneMeta } from './display.js';
 import { getWeatherSvg, renderDiurnalChart } from './charts.js';
 import { computeDayWindowStats } from './windows.js';
@@ -61,7 +62,7 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
       $('diurnalWindowSoil').textContent = `Почва 0 см: ${formatSoilCompact(selPt.soil0C, selPt.soilEstimated ?? day.dataQuality?.soilEstimatedByDepth?.soil0C ?? day.dataQuality?.soilEstimated)}`;
     } else {
       $('selectedHourTitle').textContent = hours.length ? `Нет данных на ${hourRangeLabel(state.selectedHourSlot)}` : 'Диапазон суток:';
-      $('selectedHourTemp').textContent = `${formatTemp(day.minC, day.minF)} .. ${formatTemp(day.maxC, day.maxF)}`;
+      $('selectedHourTemp').textContent = `За сутки ${formatTemp(day.minC, day.minF)} .. ${formatTemp(day.maxC, day.maxF)}`;
       $('selectedHourWetBulb').textContent = 'Без почасовой сетки';
       $('diurnalWindowWind').textContent = `${formatWind(day.windMs, day.windMph)} ${day.windDirShort || ''}`;
       $('diurnalWindowPressure').textContent = `Давл.: ${getPressurePair(day).mmText}`;
@@ -103,11 +104,23 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
       $('diurnalChartContainer').replaceChildren();
       return;
     }
+    const deltaPressure = state.pressureMode === 'msl' ? day.deltaMslP24hMm : day.deltaP24hMm;
     const allDays = getAllDays();
     const globalIdx = allDays.findIndex((d) => d.id === day.id);
     const prevDays = previousDays(allDays, globalIdx);
     const ops = computeFieldOpsMetrics(day, prevDays);
 
+    const archiveLabels = {open_meteo_recent_best_match:'Оперативный архив Open-Meteo Best Match',
+      open_meteo_archive_best_match:'Исторический архив Open-Meteo Best Match'};
+    const source = day.retainedAtIso ? 'Прежний прогноз · ' + (day.retainedSource || 'Источник не указан') :
+      day.archiveSource === 'history' ? (archiveLabels[day.archiveProvider] || 'Архив · модель не указана') :
+      day.isArchive ? 'Ретроспективный модельный прогноз' : state.dataset.sourceLabel;
+    const when = day.retainedAtIso || day.archiveReceivedAtIso || state.dataset.receivedAtIso;
+    const evidence = [source, when ? snapshotTimeText({receivedAtIso:when}) : '',
+      day.archiveStale ? 'Устаревший кэш' : day.archiveFromCache ? 'Из кэша' : '',
+      day.zone === 'subseasonal' ? 'Дальний горизонт · тенденция для территории, локальная точность не подтверждена' : ''];
+    $('daySourceNote').textContent = evidence.filter(Boolean).join(' · ');
+    $('daySourceNote').hidden = !evidence.some(Boolean);
     const zMeta = getZoneMeta(day);
     const zBadge = $('inspectorZoneBadge');
     zBadge.className = `zone-pill ${zMeta.cls}`;
@@ -132,8 +145,8 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
     if (day.dataQuality?.soilEstimated && !day.isArchive && day.zone !== 'subseasonal') {
       badges.push('<span class="badge-mono text-amber-300">≈ Почва: оценка</span>');
     }
-    if (Math.abs(day.deltaP24hMm ?? 0) >= 6) {
-      badges.push(`<span class="badge-mono text-rose-300">📉 Скачок ΔP ${formatSignedInt(day.deltaP24hMm)}</span>`);
+    if (Math.abs(deltaPressure ?? 0) >= 6) {
+      badges.push(`<span class="badge-mono text-rose-300">📉 Скачок ΔP ${formatSignedInt(deltaPressure)}</span>`);
     }
     $('inspectorRiskBadges').innerHTML = badges.join('');
 
@@ -170,8 +183,8 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
       if (day.inversion?.active) {
         hazards.push(`Котловинная инверсия (−${num(day.inversion.deltaC).toFixed(1)}°C)`);
       }
-      if (Math.abs(day.deltaP24hMm ?? 0) >= 6) {
-        hazards.push(`Резкий скачок давления (${formatSignedInt(day.deltaP24hMm)})`);
+      if (Math.abs(deltaPressure ?? 0) >= 6) {
+        hazards.push(`Резкий скачок давления (${formatSignedInt(deltaPressure)})`);
       }
 
       if (!hazards.length) {
@@ -181,7 +194,7 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
         const severityCls =
           ops.roadRisk.level === 'severe'
             ? 'advisory-banner--severe'
-            : ops.roadRisk.level === 'high' || Math.abs(day.deltaP24hMm ?? 0) >= 8
+            : ops.roadRisk.level === 'high' || Math.abs(deltaPressure ?? 0) >= 8
             ? 'advisory-banner--high'
             : 'advisory-banner--moderate';
         advisoryEl.className = `advisory-banner ${severityCls}`;
@@ -193,10 +206,18 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
       $('opsSectionDateBadge').textContent = `${day.dayShort}, ${day.dateStr}`;
     }
 
-    // Day Card
+    // Switch the label as well as the value if the calendar high is all we have.
+    const shift = computeDayWindowStats(day, 'day_shift');
+    const full = shift.temperatureHours === shift.expectedHours;
+    const high = full ? shift.maxC : day.maxC;
+    const highF = full ? cToF(shift.maxC) : day.maxF;
+    $('dayIntervalTitle').textContent = full ? 'Дневная смена · 08–20 ч' : 'Максимум за сутки';
+    $('shiftCoverage').hidden = full;
+    $('shiftCoverage').textContent = full ? '' : 'Для смены 08–20 ч есть данные за ' +
+      shift.temperatureHours + ' из 12 ч.';
     $('inspectorDayIcon').innerHTML = getWeatherSvg(day.iconType || 'partly-sunny', 'w-11 h-11');
-    $('inspectorDayTemp').textContent = formatTemp(day.maxC, day.maxF, state.unit === 'dual');
-    $('inspectorDayTempSub').textContent = formatTempSecondary(day.maxC, day.maxF);
+    $('inspectorDayTemp').textContent = formatTemp(high, highF, state.unit === 'dual');
+    $('inspectorDayTempSub').textContent = formatTempSecondary(high, highF);
     $('inspectorDayCond').textContent = day.dayCond || '—';
     $('inspectorAstroSummary').textContent = day.astronomy
       ? `Восход ${day.astronomy.sunriseStr} • Закат ${day.astronomy.sunsetStr} • День ${day.astronomy.daylightHours} ч`
@@ -214,7 +235,7 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
     $('inspectorNightIcon').innerHTML = getWeatherSvg(day.nextNightIconType || 'unknown', 'w-11 h-11');
     $('inspectorNightTemp').textContent = formatTemp(nMinC, nMinF, state.unit === 'dual');
     $('inspectorNightTempSub').textContent = formatTempSecondary(nMinC, nMinF);
-    $('inspectorNightCond').textContent = nCond;
+    $('inspectorNightCond').textContent = (day.nextNightSource === 'estimate' ? '≈ ' : '') + nCond;
     $('inspectorNightNote').textContent = nMinC === null ? 'Нет полного прогноза на ночь 20:00–08:00' : `Ветер 20–08ч: ${formatWind(nWindMs)} ${nWindDir || ''} • Охл. до ${formatTempCompact(nMinC)}`;
     $('inspectorNightPrecip').textContent = formatShiftPrecip(day.nextNightPrecip);
 
@@ -256,7 +277,7 @@ export function createInspectorView({ state, getAllDays, getSelectedPeriodDays, 
       ? `Инверсия слабая • ${pPair.mmText}`
       : 'Инверсия слабая';
     $('opsInversionDetail').textContent = pPair.has
-      ? `${day.inversion?.noteRu || '—'} • Давл. ${pPair.mmText} (Δ24ч: ${formatSignedInt(day.deltaP24hMm)})`
+      ? `${day.inversion?.noteRu || '—'} • Давл. ${pPair.mmText} (Δ24ч: ${formatSignedInt(deltaPressure)})`
       : `${day.inversion?.noteRu || '—'} • Давление: нет данных на этом горизонте`;
   }
 

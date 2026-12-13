@@ -170,6 +170,7 @@ export function blendWindVectors(samples) {
     let sumV = 0;
     let sumSpeed = 0;
     let sumGust = 0;
+    let gustWeight = 0;
     let maxGust = 0;
     let fallbackDeg = null;
     let maxDirWeight = -1;
@@ -177,7 +178,7 @@ export function blendWindVectors(samples) {
     for (const s of valid) {
         const w = Math.max(0.001, toFiniteNumber(s.weight) ?? 1);
         const speed = Math.max(0, toFiniteNumber(s.speedMs) ?? 0);
-        const gust = Math.max(speed, toFiniteNumber(s.gustMs) ?? speed * 1.6);
+        const gust = toFiniteNumber(s.gustMs);
 
         // A sample without a direction still counts toward speed, but never toward the bearing:
         // inventing one (it used to default to north / 250°) fabricates a wind rose.
@@ -196,8 +197,12 @@ export function blendWindVectors(samples) {
         }
 
         sumSpeed += w * speed;
-        sumGust += w * gust;
-        if (gust > maxGust) maxGust = gust;
+        // Only providers reporting gusts participate in the gust estimate.
+        if (gust !== null && gust >= 0) {
+            sumGust += w * gust;
+            gustWeight += w;
+            maxGust = Math.max(maxGust, gust);
+        }
         weightSum += w;
     }
 
@@ -210,8 +215,7 @@ export function blendWindVectors(samples) {
     }
 
     const windMs = +(sumSpeed / weightSum).toFixed(1);
-    const weightedGust = sumGust / weightSum;
-    const gustMs = +Math.max(windMs, 0.75 * weightedGust + 0.25 * maxGust).toFixed(1);
+    const gustMs = gustWeight ? +(0.75 * sumGust / gustWeight + 0.25 * maxGust).toFixed(1) : null;
     const comp = windDeg !== null ? degToCompass(windDeg) : NO_DIRECTION;
 
     return {
@@ -405,6 +409,10 @@ export function computeFieldOpsMetrics(day, prevDays = []) {
     const precipPhase = day?.precipPhase || 'dry';
 
     const frostCrossZero = maxC > 0 && minC < 0;
+    const freezingReported = day?.dataQuality?.freezingReported === true ||
+        [day?.iconType, day?.nightIconType, day?.nightPeriodWeather?.icon, day?.nextNightIconType].includes('freezing-rain') ||
+        (Array.isArray(day?.hours) && day.hours.some(h => h?.weather?.freezingReported ||
+            h?.weather?.icon === 'freezing-rain' || [56,57,66,67].includes(h?.weather?.code)));
     const hasFreezingRain =
         precipPhase === 'freezing_rain' ||
         (Array.isArray(day?.hours) && day.hours.some((h) => !h?.isSynthetic && h?.precipPhase === 'freezing_rain' && (h?.precipMm ?? 0) > 0));
@@ -413,7 +421,13 @@ export function computeFieldOpsMetrics(day, prevDays = []) {
 
     // 1. Road Risk (Р-255 Канск–Абан–Богучаны)
     let roadRisk;
-    if (day?.dataQuality?.roadRiskInputsAvailable !== true ||
+    if (freezingReported && day?.hasForecast !== false) {
+        roadRisk = {
+            level: 'severe', code: 'freezing_rain', basis: 'reported',
+            labelRu: 'Риск гололёда',
+            detailRu: 'В прогнозе на сутки или ближайшую ночь есть ледяной дождь или переохлаждённая морось. Состояние покрытия на месте неизвестно.'
+        };
+    } else if (day?.dataQuality?.roadRiskInputsAvailable !== true ||
         !['minC', 'maxC', 'windMs', 'gustMs', 'precipMm'].every(key => Number.isFinite(day[key]))) {
         roadRisk = {
             level: 'unknown',
@@ -424,8 +438,8 @@ export function computeFieldOpsMetrics(day, prevDays = []) {
     } else if (hasFreezingRain) {
         roadRisk = {
             level: 'severe',
-            code: 'freezing_rain',
-            labelRu: 'Опасно: Гололёд',
+            code: 'freezing_rain', basis: 'estimated',
+            labelRu: 'Расчётный риск гололёда',
             detailRu: 'При переохлаждённых осадках возможно образование ледяной корки.'
         };
     } else if (hasBlizzard) {
@@ -505,67 +519,44 @@ export function computeFieldOpsMetrics(day, prevDays = []) {
         };
     }
 
-    // 3. 4-Layer Soil Profile & Ground Trafficability (0, 6, 18, 54 cm)
-    const s0 = toFiniteNumber(day?.soil0C ?? day?.soilTempC) ?? +((maxC + minC) * 0.35).toFixed(1);
-    const s6 = toFiniteNumber(day?.soil6C) ?? +(s0 * 0.85 + 0.3).toFixed(1);
-    const s18 = toFiniteNumber(day?.soil18C) ?? +(s6 * 0.8 + 0.6).toFixed(1);
-    const s54 = toFiniteNumber(day?.soil54C) ?? +(s18 * 0.7 + 1.4).toFixed(1);
-
-    let freezeDepthCm = 0;
-    let stateCode;
-    let labelRu;
-    let detailRu;
-
-    const recentRainSum = (Array.isArray(prevDays) ? prevDays.slice(-3) : []).reduce(
-        (acc, d) => acc + (toFiniteNumber(d?.precipMm) ?? 0),
-        precipMm
-    );
-
-    if (toFiniteNumber(day?.soil0C ?? day?.soilTempC) === null &&
-        (toFiniteNumber(day?.minC) === null || toFiniteNumber(day?.maxC) === null)) {
-        freezeDepthCm = null;
-        stateCode = 'unknown';
-        labelRu = 'Нет данных о грунте';
-        detailRu = 'Недостаточно температурных данных для оценки промерзания.';
-    } else if (s54 <= 0) {
-        freezeDepthCm = Math.round(54 + clamp(Math.abs(s54) * 9, 0, 75));
-        stateCode = 'frozen_solid';
-        labelRu = `Грунт промёрз (${freezeDepthCm} см)`;
-        detailRu = `Отрицательная температура на всех горизонтах до 54 см (${formatSignedC(s54)}): высокая несущая способность для техники.`;
-    } else if (s18 <= 0) {
-        const frac = (-s18) / (-s18 + Math.max(0.1, s54));
-        freezeDepthCm = Math.round(18 + 36 * frac);
-        stateCode = 'frozen_crust';
-        labelRu = `Промерзание ${freezeDepthCm} см`;
-        detailRu = `Корка 0–18 см прочная (${formatSignedC(s18)}), на 54 см ${formatSignedC(s54)}: проезд тяжёлой техники стабилен.`;
-    } else if (s6 <= 0) {
-        const frac = (-s6) / (-s6 + Math.max(0.1, s18));
-        freezeDepthCm = Math.round(6 + 12 * frac);
-        stateCode = 'frozen_top';
-        labelRu = `Мёрзлый верхний слой (${freezeDepthCm} см)`;
-        detailRu = `Промёрзло до ${freezeDepthCm} см (6 см: ${formatSignedC(s6)}), ниже 18 см талый грунт (${formatSignedC(s18)}).`;
-    } else if (s0 <= 0) {
-        const frac = (-s0) / (-s0 + Math.max(0.1, s6));
-        freezeDepthCm = Math.max(1, Math.round(6 * frac));
-        stateCode = 'night_crust';
-        labelRu = `Поверхностная корка (${freezeDepthCm} см)`;
-        detailRu = `Схвачен только верхний горизонт (${formatSignedC(s0)}), на 6 см ${formatSignedC(s6)} — возможен продавливаемый наст.`;
-    } else if ((s0 > 0 && s0 <= 3.5 && (recentRainSum >= 6 || snowDepthCm >= 1)) || recentRainSum >= 15) {
-        freezeDepthCm = 0;
-        stateCode = 'mud_thaw';
-        labelRu = 'Оттаивание / Распутица';
-        detailRu = `Верхний слой влажный (${formatSignedC(s0)}, сумма осадков ${recentRainSum.toFixed(1)} мм): риск колеи на полевых дорогах.`;
-    } else {
-        freezeDepthCm = 0;
-        stateCode = 'firm_thawed';
-        labelRu = 'Талый устойчивый грунт';
-        detailRu = `Профиль 0–54 см прогрет (${formatSignedC(s0)} .. ${formatSignedC(s54)}), переувлажнения нет.`;
-    }
+    const ground = groundProfile(day);
 
     return {
         roadRisk,
         diesel,
-        ground: { freezeDepthCm, stateCode, labelRu, detailRu },
+        ground,
         frostCrossZero
     };
+}
+
+// The four levels describe temperatures only. No extrapolation below the deepest level.
+function groundProfile(day) {
+    const depths = [0, 6, 18, 54];
+    const t = [day?.soil0C ?? day?.soilTempC, day?.soil6C, day?.soil18C, day?.soil54C].map(toFiniteNumber);
+    const result = (stateCode, labelRu, detailRu, freezeDepthCm = null) =>
+        ({ stateCode, labelRu, detailRu, freezeDepthCm });
+    if (t.some(v => v === null)) {
+        return result('unknown', 'Неполный профиль почвы', 'Для общей оценки нужны температуры на всех четырёх глубинах.');
+    }
+    if (t.every(v => v < 0)) {
+        return result('frozen_solid', 'Все четыре слоя ниже 0 °C',
+            'На глубинах до 54 см температура отрицательная. Глубина промерзания ниже этого уровня неизвестна.');
+    }
+    if (t.every(v => v > 0)) {
+        return result('thawed', 'Все четыре слоя выше 0 °C',
+            'Для оценки проходимости нужны сведения о влажности и составе грунта.', 0);
+    }
+    if (t[0] > 0 && t.some(v => v < 0)) {
+        return result('thawed_over_frozen', 'Талый верх над холодным слоем',
+            'Верхний слой выше 0 °C, глубже есть отрицательные температуры. Проходимость по этому профилю не определяется.');
+    }
+    const i = t.findIndex(v => v > 0);
+    if (t.includes(0) || i < 1 || t.slice(i).some(v => v < 0)) {
+        return result('layered', 'Неоднородный профиль почвы',
+            'Есть нулевые температуры или несколько переходов через 0 °C. Единую границу промерзания определить нельзя.');
+    }
+    const fraction = -t[i-1] / (t[i]-t[i-1]);
+    const depth = Math.round(depths[i-1] + fraction * (depths[i] - depths[i-1]));
+    return result(i === 1 ? 'night_crust' : 'frozen_top', 'Холодный верх над талым слоем',
+        'Расчётная граница 0 °C между слоями ' + depths[i-1] + ' и ' + depths[i] + ' см, примерно ' + depth + ' см.', depth);
 }

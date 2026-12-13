@@ -123,7 +123,7 @@ export function buildUnifiedDataset(rawBundle = {}, options = {}) {
 }
 
 // ============================================================================
-// 3. MERGE CUSTOM HISTORICAL ARCHIVE RANGES (ERA5-Land + Recent)
+// 3. MERGE CUSTOM HISTORICAL ARCHIVE RANGES (Best Match + Recent)
 // ============================================================================
 export function mergeArchiveDaysIntoDataset(dataset, archiveInput) {
     if (!dataset || !Array.isArray(dataset.days)) return dataset;
@@ -168,6 +168,12 @@ export function mergeArchiveDaysIntoDataset(dataset, archiveInput) {
             rawArchiveDay: raw
         });
         normalized.archiveSource = 'history';
+        normalized.archiveProvider = raw.archiveProvider || 'unknown';
+        const received = raw.archiveReceivedAtIso || archiveInput.savedAtMs;
+        normalized.archiveReceivedAtIso = received && Number.isFinite(new Date(received).getTime())
+            ? new Date(received).toISOString() : null;
+        normalized.archiveFromCache = !!archiveInput.fromCache;
+        normalized.archiveStale = !!archiveInput.stale;
         normalized.zone = 'archive';
         normalized.isArchive = true;
         normalized.confidencePct = null;

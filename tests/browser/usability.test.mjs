@@ -77,6 +77,24 @@ for(const [name,engine] of Object.entries({chromium,webkit,firefox})){
             await page.evaluate(axe.source);
             await checkAccessibility(page,'main');
           }
+          await el('openWorkPanel').click();
+          assert.equal(await el('workPanel').evaluate(d=>d.open),true);
+          for(const [name,value] of Object.entries({duration:3,minC:-5,maxC:2,rain:0,gust:8})) {
+            await page.locator('#workForm [name='+name+']').fill(String(value));
+          }
+          await page.locator('#workForm button').click();
+          assert.match(await el('workResults').textContent(),/31\.12 13:00.*01\.01 00:00/);
+          await el('workOperation').selectOption('1');
+          assert.equal(await page.locator('#workForm [name=gust]').inputValue(),'');
+          await el('workOperation').selectOption('0');
+          assert.equal(await page.locator('#workForm [name=gust]').inputValue(),'8');
+          await el('skillPanel').locator('summary').click();
+          await page.waitForFunction(()=>document.querySelector('#skillCoverage').textContent.includes('Записей прогноза:'));
+          assert.match(await el('skillResults').textContent(),/нет совпадающих дат/);
+          if(audit)await checkAccessibility(page,'planning');
+          await fits();
+          await el('workPanel').locator('summary').click();
+          await el('skillPanel').locator('summary').click();
           await el('btnOpenSettings').focus();
           await el('btnOpenSettings').press('Enter');
           assert.equal(await el('btnCloseSettings').evaluate(b=>b===document.activeElement),true);
@@ -139,3 +157,31 @@ for(const [name,engine] of Object.entries({chromium,webkit,firefox})){
     }
   });
 }
+
+test('the journal pairs only prior forecasts with checked observations, across reloads', async t=>{
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+  t.after(()=>browser.close());
+  const page=await openDashboard(browser,390,'chromium');
+  await page.goto(origin);
+  const panel=page.locator('#skillPanel summary');
+  await panel.click();
+  await page.waitForFunction(()=>/Записей прогноза: [1-9]/.test(document.querySelector('#skillCoverage').textContent));
+  await page.clock.setFixedTime(new Date('2027-01-02T05:00:00Z'));
+  await page.reload();
+  await panel.click();
+  const upload=quality=>page.locator('#observationsFile').setInputFiles({
+    name:'station.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify([
+      {kind:'observation',station:'29485',date:'2027-01-01',maxC:-10,quality}
+    ]))
+  });
+  await upload('unchecked');
+  await page.waitForFunction(()=>document.querySelector('#journalMessage').textContent.includes('подтвердите'));
+  await upload('checked');
+  await page.locator('#skillResults tbody tr').first().waitFor();
+  assert.match(await page.locator('#skillResults').textContent(),/Прогноз приложения.*2\.00-2\.002\.00/);
+  await page.locator('#skillStation').selectOption('local');
+  await page.waitForFunction(()=>document.querySelector('#skillResults').textContent.includes('нет совпадающих'));
+  await page.locator('#clearJournal').click();
+  await page.locator('#clearJournal').click();
+  await page.waitForFunction(()=>document.querySelector('#skillCoverage').textContent.includes('Записей прогноза: 0'));
+});
