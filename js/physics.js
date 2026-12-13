@@ -1,7 +1,7 @@
 // ============================================================================
 // ABAN METEO v4 — METEOROLOGICAL PHYSICS, ASTRONOMY & FIELD OPERATIONS
 // ============================================================================
-import { ABAN_COORDS } from './config.js';
+import { ABAN_COORDS } from './station.js';
 
 const COMPASS_DIRS = [
     { s: 'С', f: 'Северный' },

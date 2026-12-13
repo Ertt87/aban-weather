@@ -1,4 +1,4 @@
-import { getAbanNowParts, missingForecastDay } from './config.js';
+import { getAbanNowParts, missingForecastDay } from './station.js';
 
 const weekday = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', weekday: 'short' });
 const calendarDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'short' });
@@ -6,7 +6,7 @@ const calendarDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'n
 // Relative labels belong to the viewing date. Model zones and archive provenance belong to the snapshot.
 export function calendarDaysAt(dataset, todayIso) {
   if (!dataset?.days?.length) return [];
-  const days = dataset.sourceType === 'reference_wn3' ? dataset.days.map(missingForecastDay) : [...dataset.days];
+  const days = dataset.sourceType === 'reference_wn3' ? dataset.days.map(d => d.archiveSource === 'history' ? d : missingForecastDay(d)) : [...dataset.days];
   if (!days.some(d => d.isoDate === todayIso)) {
     days.push(missingForecastDay({ isoDate: todayIso }));
     days.sort((a, b) => a.isoDate.localeCompare(b.isoDate));
@@ -43,7 +43,7 @@ export function upcomingForecastHours(days, clock) {
     const tempC = slot.isSynthetic ? null : slot.tempC;
     if (![tempC, slot.precipMm, slot.precipProb].some(Number.isFinite) && !slot.weather?.ru) continue;
     result.push({ isoDate, hour, tempC, precipMm: slot.precipMm, precipProb: slot.precipProb,
-      condition: slot.weather?.ru, iconType: slot.iconType || null, windMs: slot.windMs ?? null,
+      condition: slot.weather?.ru, iconType: slot.iconType || null, windMs: slot.isSynthetic ? null : slot.windMs ?? null,
       label: isoDate === clock.isoDate ? 'Сегодня' : 'Завтра' });
   }
   return result;
@@ -76,4 +76,15 @@ export function abanTimeText(ms) {
   const [year, month, day] = isoDate.split('-');
   const minutes = String(new Date(ms).getUTCMinutes()).padStart(2, '0');
   return `${day}.${month}.${year} ${String(hour).padStart(2, '0')}:${minutes}`;
+}
+
+// Calendar structure is sufficient on cold start. Do not fabricate local readings.
+export function emptyForecast(today) {
+  const days = Array.from({length: 49}, (_, i) => {
+    const offset = i - 14;
+    const isoDate = new Date(Date.parse(today) + offset * 86400000).toISOString().slice(0, 10);
+    return missingForecastDay({ isoDate, offsetFromToday: offset, isArchive: offset < 0,
+      zone: offset < 0 ? 'archive' : offset < 10 ? 'deterministic' : offset < 16 ? 'extended_ensemble' : 'subseasonal' });
+  });
+  return { version: 4, sourceType: 'reference_wn3', sourceLabel: 'Нет сетевого прогноза', days };
 }

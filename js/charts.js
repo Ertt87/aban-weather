@@ -1,4 +1,4 @@
-import { MODEL_META, TIME_WINDOWS, hasEnsembleRange, temperatureRangeLabel } from './config.js';
+import { MODEL_META, TIME_WINDOWS, hasEnsembleRange, temperatureRangeLabel } from './station.js';
 import { cToF, msToMph, formatSignedC } from './physics.js';
 
 const CHART_PALETTE = {
@@ -19,6 +19,7 @@ const CHART_PALETTE = {
 };
 
 const PHASE_COLORS = {
+    unknown: '#94a3b8',
     snow: CHART_PALETTE.cyan,
     sleet: CHART_PALETTE.indigo,
     freezing_rain: CHART_PALETTE.rose,
@@ -156,23 +157,9 @@ function windVal(ms, mphOverride, unit = 'metric') {
     return numMs;
 }
 
+// The domain supplies phase. An unknown phase has its own neutral colour.
 function resolvePrecipPhase(item) {
-    const raw = String(
-        item?.precipPhase ||
-        item?.precipDayType ||
-        item?.precipNightType ||
-        ''
-    ).toLowerCase().trim();
-
-    if (raw === 'freezing_rain' || raw.includes('лед') || raw.includes('голол')) return 'freezing_rain';
-    if (raw === 'sleet' || raw.includes('мокр')) return 'sleet';
-    if (raw === 'snow' || raw.includes('снег')) return 'snow';
-    if (raw === 'rain' || raw.includes('дожд')) return 'rain';
-    if (raw === 'dry' || raw.includes('сух')) return 'dry';
-
-    const t = toNum(item?.tempC ?? item?.maxC ?? item?.minC);
-    if (t !== null && t <= 0.2) return 'snow';
-    return 'rain';
+    return Object.hasOwn(PHASE_COLORS, item?.precipPhase) ? item.precipPhase : 'unknown';
 }
 
 function resolveDayZone(day) {
@@ -291,7 +278,7 @@ function findRuns(count, predicate) {
 function renderEmptySvg(containerEl, message = 'Нет данных за выбранный период') {
     if (!containerEl) return '';
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 180" class="chart-svg-mobile" style="min-width:700px;height:180px" role="img" aria-label="${escapeHtml(message)}">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 180" class="chart-svg-mobile" style="min-width:700px;height:180px" role="group" aria-label="${escapeHtml(message)}">
             <rect x="0" y="0" width="740" height="180" rx="12" fill="rgba(15,23,42,0.55)" stroke="rgba(148,163,184,0.14)"/>
             <text x="370" y="94" text-anchor="middle" fill="#94a3b8" font-size="14" font-family="JetBrains Mono, monospace">${escapeHtml(message)}</text>
         </svg>
@@ -491,9 +478,7 @@ function bindDiurnalScrubbing(containerEl, { onSelectHour, slots, viewBoxW }) {
 
             // Enter / Space pick the focused hour; ← / → step to the neighbouring one
             const hours = (state.slots || []).map((s) => s.hour);
-            const minHour = hours.length ? Math.min(...hours) : 0;
-            const maxHour = hours.length ? Math.max(...hours) : 23;
-            const h = clamp(current + stepBy, minHour, maxHour);
+            const h = hours[clamp(hours.indexOf(current) + stepBy, 0, hours.length - 1)] ?? current;
             e.preventDefault();
             notifyHour(h, true);
 
@@ -836,14 +821,12 @@ export function renderDiurnalChart(containerEl, day, uiState = {}, onSelectHour 
         `;
     }
 
-    const tempPts = slots.filter(s => s.yTemp !== null).map(s => ({ x: s.x, y: s.yTemp }));
-    const tempPath = buildSegmentedPath(slots.map(s => (s.yTemp !== null ? { x: s.x, y: s.yTemp } : null)));
+    const tempPts = slots.map(s => s.yTemp === null ? null : { x: s.x, y: s.yTemp });
+    const tempPath = buildSegmentedPath(tempPts);
     const feelsPath = buildSegmentedPath(slots.map(s => (s.yFeels !== null ? { x: s.x, y: s.yFeels } : null)));
     const wetBulbPath = buildSegmentedPath(slots.map(s => (s.yWetBulb !== null ? { x: s.x, y: s.yWetBulb } : null)));
 
-    const areaPath = tempPts.length >= 2
-        ? `${buildSegmentedPath(tempPts)} L ${tempPts[tempPts.length - 1].x.toFixed(1)} ${tempBottom.toFixed(1)} L ${tempPts[0].x.toFixed(1)} ${tempBottom.toFixed(1)} Z`
-        : '';
+    const areaPath = buildBaselineAreaPath(tempPts, tempBottom);
 
     const zeroThreshold = isImp ? 32 : 0;
     const zeroY = getY(zeroThreshold);
@@ -855,7 +838,7 @@ export function renderDiurnalChart(containerEl, day, uiState = {}, onSelectHour 
     const selSlot = slots[activeIdx];
 
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="diurnal-svg-mobile" style="min-width:${w}px;height:${h}px;touch-action:pan-x pan-y;" role="img" aria-label="Почасовой профиль температуры и осадков">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="diurnal-svg-mobile" style="min-width:${w}px;height:${h}px;touch-action:pan-x pan-y;" role="group" aria-label="Почасовой профиль температуры и осадков">
             <defs>
                 <linearGradient id="aban-diurnal-temp-grad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
@@ -915,7 +898,7 @@ export function renderDiurnalChart(containerEl, day, uiState = {}, onSelectHour 
                 const opacityAttr = s.active ? '1' : '0.32';
 
                 return `
-                <g class="cursor-pointer" data-hour="${s.hour}" tabindex="0" role="button" aria-label="Час ${escapeHtml(s.hourStr)}, температура ${escapeHtml(s.tempLabel)}, ${s.precipMm === null ? 'осадки за час неизвестны' : s.precipMm + ' мм за час'}${s.condition ? ', ' + escapeHtml(s.condition) : ''}" opacity="${opacityAttr}">
+                <g class="cursor-pointer" data-hour="${s.hour}" tabindex="0" role="button" aria-label="${winKey === 'night' && s.hour < 8 ? 'Следующие сутки, ' : 'Час '}${escapeHtml(s.hourStr)}, температура ${escapeHtml(s.tempLabel)}, ${s.precipMm === null ? 'осадки за час неизвестны' : s.precipMm + ' мм за час'}${s.condition ? ', ' + escapeHtml(s.condition) : ''}" opacity="${opacityAttr}">
                     <rect x="${(s.x - colW / 2).toFixed(1)}" y="${padT - 8}" width="${colW.toFixed(1)}" height="${(plotBottom - padT + 8).toFixed(1)}" fill="transparent"/>
 
                     ${isPicked ? `<line x1="${s.x.toFixed(1)}" y1="${padT - 6}" x2="${s.x.toFixed(1)}" y2="${plotBottom}" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="3 3"/>` : ''}
@@ -1197,7 +1180,7 @@ export function renderTempEnsembleChart(containerEl, days, uiState = {}, onSelec
     const showZero = zeroY >= padT - 10 && zeroY <= h - padB + 10;
 
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="img" aria-label="${hasFanZone ? 'Температура и квантили ансамбля P10–P90' : 'Температурный профиль'}">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="group" aria-label="${hasFanZone ? 'Температура и квантили ансамбля P10–P90' : 'Температурный профиль'}">
             <defs>
                 <linearGradient id="aban-ens-band-grad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.22"/>
@@ -1356,7 +1339,6 @@ export function renderPrecipSnowChart(containerEl, days, uiState = {}, onSelectD
     const mainBottom = 196;
     const snowTop = 214;
     const snowBottom = 264;
-    const padB = 41;
 
     const precipVals = [];
     const snowVals = [];
@@ -1408,7 +1390,7 @@ export function renderPrecipSnowChart(containerEl, days, uiState = {}, onSelectD
     }));
 
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="img" aria-label="Осадки по фазам, квантиль P75, влажность и снежный покров">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="group" aria-label="Осадки по фазам, квантиль P75, влажность и снежный покров">
             <defs>
                 <linearGradient id="aban-precip-snow-grad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
@@ -1593,7 +1575,7 @@ export function renderWindPressureChart(containerEl, days, uiState = {}, onSelec
     const pressureGaps = findRuns(count, (i) => !pressPts[i]).filter((run) => run.end - run.start >= 2);
 
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="img" aria-label="Ветер, порывы и барическое давление">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="group" aria-label="Ветер, порывы и барическое давление">
             <!-- Inline Legend -->
             <g font-size="10.5" font-family="JetBrains Mono, monospace">
                 <line x1="${padL}" y1="15" x2="${padL + 16}" y2="15" stroke="#38bdf8" stroke-width="3"/><text x="${padL + 21}" y="19" fill="#cbd5e1">Ветер</text>
@@ -1735,7 +1717,7 @@ export function renderSoilProfileChart(containerEl, days, uiState = {}, onSelect
 
     // Soil layers are an air-temperature heuristic where the model gave no soil data; the dew point
     // is formula-based where humidity is. Those stretches are drawn dashed and never joined to data.
-    const isSoilEstimated = (i) => Boolean(days[i]?.dataQuality?.soilEstimated);
+    const isSoilEstimated = (i, key) => Boolean(days[i]?.dataQuality?.soilEstimatedByDepth?.[key] ?? days[i]?.dataQuality?.soilEstimated);
     const isDewEstimated = (i) => Boolean(days[i]?.dataQuality?.humidityEstimated);
     const yTicks = buildAxisTicks(bounds.min, bounds.max, 5);
 
@@ -1748,7 +1730,7 @@ export function renderSoilProfileChart(containerEl, days, uiState = {}, onSelect
             const v = tempVal(rawC, null, unit);
             return v !== null ? { x: xCoords[i], y: getY(v), c: toNum(rawC) } : null;
         });
-        const split = splitByEstimate(pts, s.key === 'dewPointC' ? isDewEstimated : isSoilEstimated);
+        const split = splitByEstimate(pts, s.key === 'dewPointC' ? isDewEstimated : i => isSoilEstimated(i, s.key));
         seriesPts[s.key] = pts;
         seriesPaths[s.key] = split.modelledPath;
         seriesEstPaths[s.key] = split.estimatedPath;
@@ -1761,7 +1743,7 @@ export function renderSoilProfileChart(containerEl, days, uiState = {}, onSelect
     const hitW = Math.max(24, step * 0.88);
 
     const html = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="img" aria-label="Температурный профиль почвы на глубинах 0, 6, 18, 54 см и точка росы">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" class="chart-svg-mobile" style="min-width:${w}px;height:${h}px" role="group" aria-label="Температурный профиль почвы на глубинах 0, 6, 18, 54 см и точка росы">
             <!-- Inline Legend -->
             <g font-size="10.5" font-family="JetBrains Mono, monospace">
                 <line x1="${padL}" y1="15" x2="${padL + 15}" y2="15" stroke="#fbbf24" stroke-width="2.8"/><text x="${padL + 20}" y="19" fill="#fde68a">0 см</text>
@@ -1806,7 +1788,7 @@ export function renderSoilProfileChart(containerEl, days, uiState = {}, onSelect
                 const isSel = isItemSelected(d, uiState?.selectedDayId);
                 const showLabel = isSel || count <= 14 || i % 2 === 0;
                 const dateShortText = count > 20 ? String(d.dateStr || d.isoDate || '') : `${d.dayShort || ''}, ${d.dateStr || ''}`.replace(/^,\s*/, '');
-                const soilMark = isSoilEstimated(i) ? '≈' : '';
+                const soilMark = isSoilEstimated(i, 'soil0C') ? '≈' : '';
                 const dewMark = isDewEstimated(i) ? '≈' : '';
                 const p0 = seriesPts.soil0C[i];
                 const p6 = seriesPts.soil6C[i];

@@ -16,7 +16,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icon.svg" />
   <link rel="stylesheet" href="./css/styles.css" />
-  <title>п. Абан • Метео v4 • ВМО 29485</title>
+  <title>Абан <span class="brand-weather">Метео</span></title>
 </head>
 <body>
   <!-- PWA Update Notification Banner -->
@@ -48,8 +48,8 @@
             </svg>
           </div>
           <div>
-            <h3 id="settingsModalTitle" class="text-base font-bold text-white" style="margin:0">Настройки и диагностика</h3>
-            <p class="text-xs text-slate-400" style="margin:0">Станция п. Абан (ВМО 29485 • 56.68°N, 96.07°E • 246 м)</p>
+            <h3 id="settingsModalTitle" class="text-base font-bold text-white" style="margin:0">Настройки</h3>
+            <p class="text-xs text-slate-400" style="margin:0">Абан · ВМО 29485 · 246 м</p>
           </div>
         </div>
         <button id="btnCloseSettings" type="button" class="btn-action" aria-label="Закрыть настройки">✕</button>
@@ -57,12 +57,12 @@
 
       <!-- Modal Navigation Tabs -->
       <div class="tab-bar modal-tab-bar" role="tablist" aria-label="Разделы настроек">
-        <button id="modalTabBtn-general" data-modal-tab="general" type="button" class="tab-btn is-active" aria-selected="true" role="tab" aria-controls="modalTabPanel-general" tabindex="0">⚙️ Основные и API</button>
+        <button id="modalTabBtn-general" data-modal-tab="general" type="button" class="tab-btn is-active" aria-selected="true" role="tab" aria-controls="modalTabPanel-general" tabindex="0">Основные</button>
         <button id="modalTabBtn-diagnostics" data-modal-tab="diagnostics" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="modalTabPanel-diagnostics" tabindex="-1">
-          <span>📡 Диагностика и MOS</span>
+          <span>Каналы</span>
           <span id="modalDiagBadge" class="modal-tab-badge hidden"></span>
         </button>
-        <button id="modalTabBtn-cache" data-modal-tab="cache" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="modalTabPanel-cache" tabindex="-1">💾 Кэш и JSON</button>
+        <button id="modalTabBtn-cache" data-modal-tab="cache" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="modalTabPanel-cache" tabindex="-1">Кэш и файлы</button>
       </div>
 
       <!-- Modal Tab 1: General Settings, Units, Google API Key, Open-Meteo Model & PWA Guide -->
@@ -70,12 +70,12 @@
         <!-- 1. Units & Pressure Reference -->
         <div class="sub-card p-4 flex flex-col gap-3">
           <div class="text-xs font-mono uppercase tracking-wider text-indigo-300 font-bold">
-            📏 Единицы измерения и приведение давления
+            Единицы и давление
           </div>
           <div class="grid grid-cols-3 gap-2">
             <button id="modalUnitMetric" type="button" class="btn-action btn-action--solid font-mono">°C, м/с, мм</button>
             <button id="modalUnitImperial" type="button" class="btn-action font-mono">°F, mph</button>
-            <button id="modalUnitDual" type="button" class="btn-action font-mono">Двойной °C/°F</button>
+            <button id="modalUnitDual" type="button" class="btn-action font-mono">°C и °F</button>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <button id="modalPressStation" type="button" class="btn-action font-mono">🏔️ Станция 246 м Абан</button>
@@ -95,7 +95,7 @@
             Загружает 10-дневный (<code>days=10</code>) и 240-часовой прогноз напрямую с <code>weather.googleapis.com/v1</code>. Ключ сохраняется только локально в браузере (<code>localStorage</code>).
           </p>
           <div class="flex flex-wrap gap-2">
-            <input id="googleApiKeyInput" type="password" autocomplete="off" placeholder="Вставьте ключ Google Weather API..." class="date-input flex-1" style="min-width:210px" />
+            <input aria-label="Ключ Google Weather API" id="googleApiKeyInput" type="password" autocomplete="off" placeholder="Вставьте ключ Google Weather API..." class="date-input flex-1" style="min-width:210px" />
             <button id="btnSaveApiKey" type="button" class="btn-action btn-action--solid">Сохранить и обновить</button>
             <button id="btnTestApiKey" type="button" class="btn-action btn-action--primary">Тест 10д/240ч</button>
           </div>
@@ -160,7 +160,7 @@
               <button id="btnRefreshFromModal" type="button" class="toggle-chip">🔄 Обновить</button>
             </div>
           </div>
-          <div class="data-table-wrap">
+          <div class="data-table-wrap" role="region" aria-label="Состояние метеоканалов" tabindex="0">
             <table class="data-table" style="min-width:500px">
               <thead>
                 <tr>
@@ -187,9 +187,9 @@
             Сравнение прогнозов моделей на 1–2 суток вперёд с их же последующим анализом (день 08–20ч и ночь 20–08ч).
           </p>
           <p class="text-[11px] text-amber-300" style="margin:0">
-            ⚠️ Эталон здесь — собственный анализ каждой модели, а не измерения метеостанции. MAE показывает, насколько модель согласуется сама с собой от прогона к прогону; реальная ошибка относительно наблюдений обычно заметно больше.
+             Эталон здесь — собственный анализ каждой модели, а не измерения метеостанции. MAE показывает, насколько модель согласуется сама с собой от прогона к прогону; реальная ошибка относительно наблюдений обычно заметно больше.
           </p>
-          <div class="data-table-wrap">
+          <div class="data-table-wrap" role="region" aria-label="Согласованность моделей" tabindex="0">
             <table class="data-table" style="min-width:520px">
               <thead>
                 <tr>
@@ -212,27 +212,27 @@
         <div class="sub-card p-4 flex flex-col gap-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-mono uppercase tracking-wider text-amber-400 font-bold">
-              💾 Автономный офлайн-кэш и архивные срезы
+              Офлайн-прогноз и архив
             </span>
             <span id="modalCacheSizeBadge" class="text-[11px] font-mono text-amber-300">Кэш: проверка...</span>
           </div>
+          <div id="shellStatus" class="text-xs text-slate-300" role="status">Проверяем автономный запуск…</div>
           <div id="modalCacheMetaInfo" class="p-3 rounded-xl text-xs font-mono text-slate-300" style="background:#050811;border:1px solid rgba(30,41,59,0.9)">
-            Последний слепок: проверка...
+            Проверяем сохранённый прогноз…
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <button id="btnSaveCache" type="button" class="btn-action btn-action--amber font-mono">💾 В память</button>
-            <button id="btnExportJson" type="button" class="btn-action font-mono">⬇️ Экспорт JSON</button>
-            <label class="btn-action font-mono text-sky-300 cursor-pointer">
-              <span>⬆️ Импорт JSON</span>
-              <input id="inputImportJson" type="file" accept=".json,application/json" class="hidden" />
-            </label>
-            <button id="btnClearCache" type="button" class="btn-action btn-action--danger font-mono">🗑️ Очистить</button>
+            <button id="btnSaveCache" type="button" class="btn-action btn-action--amber font-mono">Сохранить</button>
+            <button id="btnExportJson" type="button" class="btn-action font-mono">Экспорт JSON</button>
+            <button type="button" id="btnImportJson" class="btn-action text-sky-300">Импорт JSON</button>
+            <input id="inputImportJson" type="file" accept=".json,application/json" hidden />
+            <button id="btnClearCache" type="button" class="btn-action btn-action--danger font-mono">Очистить кэш</button>
           </div>
         </div>
       </div>
     </div>
   </div>
 
+  <a class="skip-link" href="#sec-now">К погоде</a>
   <!-- Top Compact Sticky Header -->
   <header class="app-header">
     <div class="app-header__inner">
@@ -245,7 +245,7 @@
         </div>
         <div class="min-w-0">
           <div class="header-brand__title-row">
-            <h1 class="header-brand__title">п. Абан • Метео v4 • ВМО 29485</h1>
+            <h1 class="header-brand__title">Абан <span class="brand-weather">Метео</span></h1>
             <span id="liveStatusPill" class="status-pill status-pill--reference">
               <span id="liveStatusDot" class="status-dot"></span>
               <span id="liveStatusText">ЭТАЛОН</span>
@@ -255,18 +255,19 @@
             </button>
           </div>
           <div class="header-brand__meta">
-            <span>56.68°N, 96.07°E • 246 м • UTC+7</span>
+            <span>ВМО 29485 · 56,68° с. ш. · 96,07° в. д. · UTC+7</span>
             <span>•</span>
-            <span id="syncTimestampText" class="text-slate-300 truncate">Синхр.: загрузка...</span>
+            <span id="syncTimestampText" class="text-slate-300 truncate">Обновляем…</span>
             <button id="channelsAlertBtn" type="button" class="channels-alert-btn hidden" title="Открыть диагностику API-каналов"></button>
           </div>
+          <div id="storageWarning" class="text-xs text-amber-300" role="status" hidden></div>
           <div id="refreshErrorText" class="text-xs text-amber-300" role="status" hidden></div>
         </div>
       </div>
 
       <!-- Right: Quick Controls -->
       <div class="header-actions">
-        <button id="refreshDataBtn" type="button" class="btn-action btn-action--primary" title="Обновить метеоданные">
+        <button aria-label="Обновить прогноз" id="refreshDataBtn" type="button" class="btn-action btn-action--primary" title="Обновить метеоданные">
           <svg id="refreshSpinnerIcon" class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
@@ -283,15 +284,15 @@
           <button id="btnUnitDual" type="button" class="segmented-btn">°C+°F</button>
         </div>
 
-        <button id="btnShareSummary" type="button" class="btn-action" title="Поделиться или скопировать сводку для Telegram">
+        <button aria-label="Поделиться сводкой" id="btnShareSummary" type="button" class="btn-action" title="Поделиться или скопировать сводку для Telegram">
           <svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
           </svg>
           <span class="desktop-only-inline">Сводка</span>
         </button>
 
-        <button id="btnOpenSettings" type="button" class="btn-action font-mono" title="Настройки, API-ключ, диагностика каналов, MOS и кэш">
-          <span>⚙️</span>
+        <button aria-label="Настройки" id="btnOpenSettings" type="button" class="btn-action font-mono" title="Настройки, API-ключ, диагностика каналов, MOS и кэш">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="11" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
           <span class="hidden sm-inline">Настройки</span>
         </button>
       </div>
@@ -301,31 +302,37 @@
     <nav class="desktop-section-nav" aria-label="Разделы страницы">
       <div class="desktop-section-nav__inner">
         <div class="desktop-section-nav__links">
-          <button type="button" class="section-nav-btn is-active" data-nav-target="sec-now" aria-current="true">🌡️ Сейчас</button>
-          <button type="button" class="section-nav-btn" data-nav-target="sec-days">📅 Прогноз</button>
-          <button type="button" class="section-nav-btn" data-nav-target="sec-hourly">🕒 Инспектор 24ч</button>
-          <button type="button" class="section-nav-btn" data-nav-target="sec-charts">📈 Метеограммы</button>
-          <button type="button" class="section-nav-btn" data-nav-target="sec-radar">🛰️ Радар</button>
+          <button type="button" class="section-nav-btn is-active" data-nav-target="sec-now" aria-current="true"><svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>Сейчас</button>
+          <button type="button" class="section-nav-btn" data-nav-target="sec-days"><svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M4 10h16m-12 5h3m3 0h2"/></svg>Прогноз</button>
+          <button type="button" class="section-nav-btn" data-nav-target="sec-hourly"><svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>По часам</button>
+          <button type="button" class="section-nav-btn" data-nav-target="sec-charts"><svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v16h18M6 15l5-6 4 3 6-8"/></svg>Графики</button>
+          <button type="button" class="section-nav-btn" data-nav-target="sec-radar"><svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l7-7"/></svg>Радар</button>
         </div>
-        <button id="desktopFiltersJumpBtn" type="button" class="section-nav-btn section-nav-btn--utility" data-nav-target="sec-filters">🎚️ Источник и архив</button>
+        <button id="desktopFiltersJumpBtn" type="button" class="section-nav-btn section-nav-btn--utility" data-nav-target="sec-filters">Источник и архив</button>
       </div>
     </nav>
   </header>
 
   <!-- Main Content -->
-  <main class="app-main">
+  <main id="main" class="app-main">
     <!-- SECTION 1: Current Weather & Dynamic Control Milestone -->
-    <section id="sec-now" class="section-anchor hero-grid">
+    <section id="sec-now" tabindex="-1" class="section-anchor hero-grid">
       <!-- Current Weather Card -->
-      <div class="glass-panel panel-pad">
+      <div class="glass-panel panel-pad now-panel">
         <div class="panel-head">
           <h2 class="panel-title">
-            <span class="status-dot text-emerald-400"></span>
-            <span id="currentSummaryTitle">Сейчас в п. Абан</span>
+            <span id="readingIndicator" class="status-dot text-emerald-400"></span>
+            <span id="currentSummaryTitle">Абан · текущий час</span>
           </h2>
           <span id="currentObsTimeBadge" class="badge-mono">UTC+7 • Абан</span>
         </div>
 
+        <p id="currentEmpty" class="empty-current" role="status" hidden></p>
+        <div id="emptyActions" class="flex flex-wrap gap-2" hidden>
+          <button type="button" id="retryFromEmpty" class="btn-action btn-action--primary">Повторить</button>
+          <button type="button" id="openCacheFromEmpty" class="btn-action">Открыть снимок</button>
+        </div>
+        <p id="seasonalExample" class="text-sm text-sky-300" hidden></p>
         <div id="currentSummaryBody" class="hero-current-body">
           <!-- Main Temp & Wet Bulb -->
           <div class="hero-temp-block">
@@ -337,7 +344,7 @@
               </div>
               <p id="currentCondText" class="text-sm font-bold text-slate-100 mt-1" style="margin-bottom:0.15rem">Загрузка сводки...</p>
               <p class="text-xs font-mono text-slate-400" style="margin:0">
-                Ощущ.: <strong id="currentFeelsDisplay" class="text-sky-300">--</strong>
+                Ощущается как <strong id="currentFeelsDisplay" class="text-sky-300">--</strong>
                 • <span title="Температура смоченного термометра (Stull)">Tw: <strong id="currentWetBulbDisplay" class="text-cyan-300">--</strong></span>
               </p>
             </div>
@@ -365,7 +372,7 @@
 
             <div class="metric-box">
               <div class="metric-box__head">
-                <span>Влажность / Td</span>
+                <span>Влажность</span>
                 <span id="currentDewPointDisplay" class="font-mono text-emerald-300">Td: --</span>
               </div>
               <div class="flex items-center gap-2 mt-1">
@@ -382,16 +389,17 @@
                 <span id="currentPressureRefLabel">Давление (246м)</span>
                 <span id="currentUvTag" class="font-mono text-emerald-400">УФ: --</span>
               </div>
-              <div id="currentPressureDisplay" class="metric-box__val text-emerald-400">-- мм</div>
+              <div class="pressure-pair"><span id="currentPressureDisplay" class="metric-box__val text-emerald-400">-- мм</span>
+                <span id="pressureHpa" class="metric-box__sub"></span></div>
               <div id="currentDeltaPBadge" class="metric-box__sub">ΔP3ч: -- • ΔP24ч: --</div>
             </div>
           </div>
         </div>
 
         <!-- 4-Layer Soil Preview + AQI/Smog + Sunrise/Sunset -->
-        <div class="hero-substrip">
+        <div id="currentExtras" class="hero-substrip">
           <div>
-            <div class="text-[10px] font-mono uppercase text-slate-400 mb-1">Профиль почвы (0 / 6 / 18 / 54 см)</div>
+            <div class="text-[10px] font-mono uppercase text-slate-400 mb-1">Температура почвы</div>
             <div class="soil-mini-grid">
               <div class="soil-chip">
                 <div class="soil-chip__depth">0 см</div>
@@ -415,11 +423,11 @@
 
           <div class="astro-aqi-box">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-400">Воздух / Смог:</span>
+              <span class="text-slate-400">Воздух</span>
               <span id="currentAqiBadge" class="font-bold text-emerald-300">AQI -- • PM2.5 --</span>
             </div>
             <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-400">Астрономия:</span>
+              <span class="text-slate-400">Световой день</span>
               <span id="currentAstroText" class="text-amber-300 font-bold">--:-- / --:--</span>
             </div>
           </div>
@@ -427,20 +435,20 @@
       </div>
 
       <!-- Dynamic Control Milestone (+3h & Nearest 08:00/20:00 Shift Anchor) + Today Min/Max -->
-      <div class="glass-panel panel-pad flex flex-col justify-between gap-3">
+      <div id="shiftPanel" class="glass-panel panel-pad flex flex-col justify-between gap-3 shift-panel">
         <div class="flex flex-col gap-3">
           <div class="panel-head">
             <h2 class="panel-title">
               <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              <span id="controlPointTitle">Контрольный репер</span>
+              <span id="controlPointTitle">Ближайшая смена</span>
               <span id="controlTargetBadge" class="badge-mono">--:--</span>
             </h2>
             <span id="controlCondBadge" class="badge-mono">--</span>
           </div>
 
-          <div class="sub-card p-3 flex items-center justify-between gap-3">
+          <div id="controlDetails" class="sub-card p-3 flex items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
               <div id="controlIcon" class="hero-icon-box" style="width:3.25rem;height:3.25rem"></div>
               <div class="min-w-0">
@@ -459,9 +467,9 @@
           </div>
 
           <!-- +3h Dynamic Milestone -->
-          <div class="sub-card p-3 flex items-center justify-between gap-2">
+          <div id="controlTrend" class="sub-card p-3 flex items-center justify-between gap-2">
             <div>
-              <div class="text-[10px] font-mono uppercase text-slate-400">Ближайший тренд +3 часа</div>
+              <div class="text-[10px] font-mono uppercase text-slate-400">Изменение температуры</div>
               <div id="controlNext3hLabel" class="text-xs font-mono font-bold text-sky-300 mt-0.5">Через 3ч (--:--)</div>
             </div>
             <div class="text-right font-mono">
@@ -471,6 +479,7 @@
           </div>
         </div>
 
+        <div id="hourTrend" class="hour-trend" hidden></div>
         <!-- Today Min / Max -->
         <div class="flex flex-wrap items-center justify-between gap-2 pt-2" style="border-top:1px solid rgba(30,41,59,0.88)">
           <span id="todayExtremesLabel" class="text-xs text-slate-400 font-semibold">Сегодня:</span>
@@ -481,17 +490,17 @@
           </div>
         </div>
       </div>
-    </section>
-
-    <section id="sec-upcoming" class="section-anchor glass-panel panel-pad" aria-labelledby="upcomingTitle">
+      <section id="sec-upcoming" class="section-anchor glass-panel panel-pad" aria-labelledby="upcomingTitle">
       <div class="panel-head">
         <h2 id="upcomingTitle" class="panel-title">
           <span class="status-dot text-sky-400"></span>
           <span>Ближайшие 6 часов</span>
         </h2>
-        <span class="badge-mono">Клик → суточный график</span>
+        <span class="badge-mono">Выберите час для подробностей</span>
       </div>
       <div id="upcomingHours" class="upcoming-hours"></div>
+    </section>
+
     </section>
 
     <!-- SECTION 1.5: Filters, Source Selector, 1940..+35d Archive/Ensemble Timeline & Period KPIs -->
@@ -499,7 +508,7 @@
       <div class="controls-bar">
         <div class="controls-bar__top">
           <div class="flex items-center gap-2.5 min-w-0 flex-1">
-            <div class="header-brand__icon" style="width:2.2rem;height:2.2rem">🎚️</div>
+            <div class="header-brand__icon" style="width:2.2rem;height:2.2rem" aria-hidden="true"><svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M6 12h12M9 18h6"/></svg></div>
             <div class="flex items-center gap-2 flex-wrap min-w-0">
               <span class="text-sm sm:text-base font-bold text-white">Период и источник</span>
               <span id="drawerChipSource" class="badge-mono">⚡ Супер-Ансамбль</span>
@@ -518,19 +527,25 @@
 
         <!-- Always-visible Horizon Presets Bar -->
         <div class="controls-bar__presets">
-          <span id="activePresetBadge" class="badge-mono flex-shrink-0">10 дней</span>
-          <div class="touch-scroll-row flex-1 min-w-0" role="group" aria-label="Пресеты горизонта">
-            <button id="presetBtn-archive7_7" data-preset="archive7_7" type="button" class="preset-btn text-amber-300">Архив 7д + 7д</button>
+          <div id="pentadToggleWrap" class="hidden">
+            <button id="btnGroupByPentad" type="button" class="toggle-chip" title="Группировать дни по пять">
+              <span id="pentadToggleLabel">По суткам / По 5-дневкам</span>
+            </button>
+          </div>
+          <span id="activePresetBadge" class="sr-only">10 дней</span>
+          <div class="touch-scroll-row flex-1 min-w-0" role="group" aria-label="Период прогноза">
+            <button id="presetBtn-archive7_7" data-preset="archive7_7" type="button" class="preset-btn text-amber-300">7 + 7 дней</button>
             <button id="presetBtn-3d" data-preset="3d" type="button" class="preset-btn">3 дня</button>
             <button id="presetBtn-7d" data-preset="7d" type="button" class="preset-btn">7 дней</button>
             <button id="presetBtn-10d" data-preset="10d" type="button" class="preset-btn preset-btn-active">10 дней</button>
-            <button id="presetBtn-16d" data-preset="16d" type="button" class="preset-btn">16 дней (Ансамбль)</button>
-            <button id="presetBtn-35d" data-preset="35d" type="button" class="preset-btn text-purple-300">35 дней (тренд)</button>
+            <button id="presetBtn-16d" data-preset="16d" type="button" class="preset-btn">16 дней</button>
+            <button id="presetBtn-35d" data-preset="35d" type="button" class="preset-btn text-purple-300">35 дней</button>
             <button id="presetBtn-weekend" data-preset="weekend" type="button" class="preset-btn">Выходные</button>
           </div>
         </div>
       </div>
 
+      <p id="coverageNotice" class="coverage-notice" role="status" hidden></p>
       <div id="controlsDrawerBody" class="drawer-body">
         <!-- Row A: Source Mode Selector -->
         <div class="flex flex-col gap-2">
@@ -586,11 +601,6 @@
                 <span class="text-indigo-300">■ 11–16 дней</span>
                 <span class="text-purple-300">■ Тренд</span>
               </div>
-              <div id="pentadToggleWrap" class="hidden">
-                <button id="btnGroupByPentad" type="button" class="toggle-chip" title="Группировать >14 дней по 5-дневкам">
-                  <span id="pentadToggleLabel">По суткам / По 5-дневкам</span>
-                </button>
-              </div>
             </div>
 
             <div id="confidenceTimelineTrack" class="confidence-timeline" aria-label="Выбор дня прогноза"></div>
@@ -632,7 +642,7 @@
 
       <!-- Always-visible Period KPI Summary Strip -->
       <div class="period-kpi-strip">
-        <div class="kpi-grid">
+        <div class="kpi-grid" tabindex="0" role="region" aria-label="Сводка за выбранный период">
           <div class="kpi-card">
             <div class="text-[10px] font-mono text-slate-400 uppercase">Период и зона</div>
             <div id="periodSumDaysCount" class="text-base font-extrabold font-mono text-white mt-0.5">-- суток</div>
@@ -652,7 +662,7 @@
           </div>
 
           <div class="kpi-card">
-            <div class="text-[10px] font-mono text-slate-400 uppercase">Средняя День / Ночь</div>
+            <div class="text-[10px] font-mono text-slate-400 uppercase">Средний максимум / минимум</div>
             <div class="flex items-baseline gap-1.5 mt-0.5 font-mono">
               <span id="periodSumAvgDay" class="text-base font-extrabold text-white">--</span>
               <span class="text-slate-500">/</span>
@@ -685,7 +695,7 @@
       <div class="panel-head">
         <div>
           <h2 id="stripSectionTitle" class="panel-title">Прогноз по п. Абан</h2>
-          <p class="text-xs text-slate-400 mt-0.5" style="margin-bottom:0">Нажмите на карточку суток для почасового и полевого разбора</p>
+          <p class="text-xs text-slate-400 mt-0.5" style="margin-bottom:0" id="stripHint">Выберите дату для просмотра по часам.</p>
         </div>
         <div class="flex items-center gap-2">
           <button id="stripPentadToggleBtn" type="button" class="toggle-chip hidden">По 5-дневкам</button>
@@ -716,6 +726,12 @@
       </div>
 
       <!-- Forecast Strip Container -->
+      <div id="pageControls" class="page-controls" hidden>
+        <button id="pageBack" class="btn-action" type="button" aria-label="Предыдущая часть периода">← Назад</button>
+        <span id="pagePosition" role="status"></span>
+        <button id="pageForward" class="btn-action" type="button" aria-label="Следующая часть периода">Далее →</button>
+        <label>К дате <input type="date" id="pageDate" class="date-input"></label>
+      </div>
       <div id="forecastStripContainer" class="forecast-strip touch-scroll-row"></div>
     </section>
 
@@ -739,7 +755,7 @@
       <div class="sub-card p-3 flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="text-sm font-bold text-white">🕒 Почасовой ход суток (00:00 – 23:00)</span>
+            <span id="hourlyChartTitle" class="text-sm font-bold text-white">Почасовой прогноз</span>
             <span id="inspectorWindowLabel" class="badge-mono">Окно: 24ч</span>
           </div>
           <span id="diurnalHonestyNotice" class="text-[11px] font-mono text-purple-300 hidden"></span>
@@ -773,7 +789,7 @@
         </div>
 
         <div id="inspectorFrostAdvisory" class="advisory-banner advisory-banner--moderate hidden" role="status">
-          <span>⚠️</span>
+          <span></span>
           <span id="inspectorAdvisoryText">--</span>
         </div>
       </div>
@@ -895,17 +911,17 @@
       <div class="flex flex-wrap items-center justify-between gap-3 pb-3" style="border-bottom:1px solid rgba(30,41,59,0.9)">
         <div>
           <div class="flex items-center gap-2 flex-wrap">
-            <h2 class="text-base font-bold text-white" style="margin:0">📈 Метеограммы и полевая таблица</h2>
+            <h2 class="text-base font-bold text-white" style="margin:0">Графики и полевая таблица</h2>
             <span id="analyticsPeriodBadge" class="badge-mono">10 сут.</span>
           </div>
           <p class="text-xs text-slate-400 mt-0.5" style="margin-bottom:0">Нажмите на любой день графика для инспектора суток • Горизонтальный свайп для 16–35+ дней</p>
         </div>
 
         <div class="tab-bar" role="tablist" aria-label="Разделы метеограмм">
-          <button id="tabBtn-temp" data-tab="temp" type="button" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="tabContent-temp">🌡️ Температура</button>
-          <button id="tabBtn-precip" data-tab="precip" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tabContent-precip" tabindex="-1">🌧️ Осадки и снег</button>
-          <button id="tabBtn-wind" data-tab="wind" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tabContent-wind" tabindex="-1">💨 Ветер и давление</button>
-          <button id="tabBtn-ops" data-tab="ops" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tabContent-ops" tabindex="-1">🌱 Почва и таблица</button>
+          <button id="tabBtn-temp" data-tab="temp" type="button" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="tabContent-temp">Температура</button>
+          <button id="tabBtn-precip" data-tab="precip" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tabContent-precip" tabindex="-1">Осадки и снег</button>
+          <button id="tabBtn-wind" data-tab="wind" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tabContent-wind" tabindex="-1">Ветер и давление</button>
+          <button id="tabBtn-ops" data-tab="ops" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tabContent-ops" tabindex="-1">Почва и таблица</button>
         </div>
       </div>
 
@@ -971,7 +987,7 @@
           <span class="panel-title">📋 Сводная таблица периода</span>
           <button id="tableViewModeToggle" type="button" class="toggle-chip hidden">Показать 5-дневки</button>
         </div>
-        <div class="data-table-wrap">
+        <div class="data-table-wrap" role="region" aria-label="Данные по дням" tabindex="0">
           <table class="data-table data-table--sticky-first">
             <thead id="operationalTableHead"></thead>
             <tbody id="operationalTableBody"></tbody>
@@ -1007,7 +1023,7 @@
             <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Слой радара Windy">
               <button data-radar-overlay="rain" type="button" class="toggle-chip is-active">🌧️ Осадки</button>
               <button data-radar-overlay="wind" type="button" class="toggle-chip">💨 Ветер</button>
-              <button data-radar-overlay="temp" type="button" class="toggle-chip">🌡️ Температура</button>
+              <button data-radar-overlay="temp" type="button" class="toggle-chip">Температура</button>
               <button data-radar-overlay="snowAccu" type="button" class="toggle-chip">❄️ Снег</button>
             </div>
             <button id="btnUnloadRadar" type="button" class="btn-action text-xs font-mono">Выгрузить карту</button>
@@ -1022,23 +1038,23 @@
   <nav class="mobile-thumb-bar" aria-label="Навигация по разделам">
     <div class="mobile-thumb-bar__grid">
       <button id="mNav-now" data-nav-target="sec-now" type="button" class="mobile-nav-btn is-active" aria-current="true">
-        <span style="font-size:1rem;line-height:1;margin-bottom:2px">🌡️</span>
+        <svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
         <span>Сейчас</span>
       </button>
       <button id="mNav-days" data-nav-target="sec-days" type="button" class="mobile-nav-btn">
-        <span style="font-size:1rem;line-height:1;margin-bottom:2px">📅</span>
+        <svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M4 10h16m-12 5h3m3 0h2"/></svg>
         <span>Прогноз</span>
       </button>
       <button id="mNav-hourly" data-nav-target="sec-hourly" type="button" class="mobile-nav-btn">
-        <span style="font-size:1rem;line-height:1;margin-bottom:2px">🕒</span>
+        <svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>
         <span>24 часа</span>
       </button>
       <button id="mNav-charts" data-nav-target="sec-charts" type="button" class="mobile-nav-btn">
-        <span style="font-size:1rem;line-height:1;margin-bottom:2px">📈</span>
+        <svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v16h18M6 15l5-6 4 3 6-8"/></svg>
         <span>Графики</span>
       </button>
       <button id="mNav-radar" data-nav-target="sec-radar" type="button" class="mobile-nav-btn">
-        <span style="font-size:1rem;line-height:1;margin-bottom:2px">🛰️</span>
+        <svg class="nav-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l7-7"/></svg>
         <span>Радар</span>
       </button>
     </div>

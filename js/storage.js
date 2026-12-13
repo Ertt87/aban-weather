@@ -1,9 +1,12 @@
-import { ABAN_COORDS, STORAGE_KEYS, missingForecastDay } from './config.js';
+import { nightSummary } from './windows.js';
+import { ABAN_COORDS, STORAGE_KEYS, missingForecastDay, OM_MODELS, getAbanNowParts } from './station.js';
 
 const LEGACY_SOURCE_KEY = 'aban_preferred_source_mode';
 const LEGACY_OM_MODEL_KEY = 'aban_open_meteo_model';
 const LEGACY_CACHE_KEY = 'aban_weather_cache_v3';
 const MAX_ARCHIVE_SLICES = 5;
+const MOS_SIGNATURE = ['previous-runs/v1', ABAN_COORDS.lat, ABAN_COORDS.lon, ABAN_COORDS.elev,
+  ABAN_COORDS.tz, ...OM_MODELS].join('|');
 
 const memoryStorage = new Map();
 
@@ -28,6 +31,7 @@ function getStore() {
     // Restricted browser contexts may block localStorage access
   }
   return {
+    volatile: typeof window !== 'undefined',
     getItem(key) {
       return memoryStorage.has(key) ? memoryStorage.get(key) : null;
     },
@@ -223,6 +227,12 @@ export function sanitizeDataset(raw) {
       const hour = snapshotNumber(h.hour);
       if (!Number.isInteger(hour) || hour < 0 || hour > 23) return false;
       h.hour = hour;
+      if (h.isSynthetic) {
+        // Legacy estimates must not reappear as live observations after a reload.
+        for (const k of ['tempC','tempF','feelsC','wetBulbC','windMs','windMph','gustMs','soil0C','dewPointC']) {
+          if (k in h) h[k] = null;
+        }
+      }
       if (typeof h.hourStr !== 'string' || !h.hourStr) h.hourStr = String(hour).padStart(2, '0') + ':00';
       return true;
     });
@@ -234,6 +244,32 @@ export function sanitizeDataset(raw) {
     if (clean.controlPoint && typeof clean.controlPoint === 'object') clean.controlPoint.precipProb = null;
   }
   clean.days.sort((a, b) => (a.isoDate < b.isoDate ? -1 : a.isoDate > b.isoDate ? 1 : 0));
+  if (new Set(clean.days.map(d => d.isoDate)).size !== clean.days.length) return null;
+  for (const [i, day] of clean.days.entries()) {
+    const hours = day.hours;
+    if (new Set(hours.map(h => h.hour)).size !== hours.length) return null;
+    hours.sort((a,b) => a.hour - b.hour);
+    if (day.hasForecast !== false) {
+      const summary = nightSummary(day, clean.days[i+1]);
+      if (day.precipTimeBasis !== 'interval-start') {
+        summary.nextNightPrecip = null;
+        summary.nextNightPrecipMm = null;
+        summary.nextNightStats.sumPrecipMm = null;
+      }
+      Object.assign(day, summary);
+    }
+  }
+  // Before hourly provenance was recorded, daily estimates could leak into the current block.
+  if (String(clean.sourceType).startsWith('live_') && !clean.current?.origin) {
+    const timestamp = Date.parse(clean.receivedAtIso);
+    const clock = Number.isFinite(timestamp) ? getAbanNowParts(timestamp) : null;
+    const today = clean.days.find(d => d.isoDate === clock?.isoDate);
+    const slot = today?.hours.find(h => h.hour === clock.hour);
+    if (slot?.isSynthetic) {
+      clean.current = { origin: 'missing', hasMeasurements: false, obsTimeLabel: clean.current?.obsTimeLabel };
+    }
+    if (today?.hours.some(h => h.isSynthetic)) delete clean.controlPoint;
+  }
   return clean;
 }
 
@@ -296,6 +332,7 @@ export function saveDatasetCache(dataset) {
     return { ok: false, bytes: 0, kb: 0 };
   }
   const store = getStore();
+  if (store.volatile) return { ok: false, bytes: 0, kb: 0, error: 'Хранилище браузера недоступно' };
   const savedAtIso = new Date().toISOString();
   const savedAtLabel = formatRuTimestamp(savedAtIso);
   const record = {
@@ -335,7 +372,7 @@ export function loadDatasetCache() {
     // localStorage is shared by everything served from this origin: re-validate on the way in
     const ds = sanitizeDataset(parsed?.dataset || parsed?.payload || (Array.isArray(parsed?.days) ? parsed : null));
     if (!ds) return null;
-    const savedAtIso = typeof parsed?.savedAtIso === 'string' ? sanitizeString(parsed.savedAtIso) : null;
+    const savedAtIso = typeof parsed?.savedAtIso === 'string' && Number.isFinite(Date.parse(parsed.savedAtIso)) ? sanitizeString(parsed.savedAtIso) : null;
     const savedAtLabel = typeof parsed?.savedAtLabel === 'string' ? sanitizeString(parsed.savedAtLabel) : null;
     return {
       ...ds,
@@ -477,9 +514,10 @@ export async function readDatasetJsonFile(file) {
   // An imported file is untrusted input: keep only a validated, markup-free copy
   const ds = sanitizeDataset(rawDs);
   if (!ds || !ds.days.some(day => day.hasForecast !== false)) {
-    throw new Error('Неверная структура записей в JSON-срезе. Проверьте разделы и наличие хотя бы одного дня с датой, минимумом и максимумом температуры');
+    throw new Error('Неверная структура JSON-снимка. Нужны данные с датами, без повторов дат и часов.');
   }
 
+  ds.importedSnapshot = true;
   if (!ds.sourceLabel) ds.sourceLabel = 'Снимок прогноза из JSON';
   return ds;
 }
@@ -560,6 +598,7 @@ export function saveMosCache(payload) {
     store.setItem(
       STORAGE_KEYS.MOS_CACHE,
       JSON.stringify({
+        signature: MOS_SIGNATURE,
         savedAtMs: Date.now(),
         payload,
       })
@@ -597,7 +636,7 @@ export function loadCompanionCache(maxAgeMs = 60 * 60 * 1000) {
     if (!parsed || typeof parsed.savedAtMs !== 'number' || !parsed.payload || typeof parsed.payload !== 'object') {
       return null;
     }
-    if (Date.now() - parsed.savedAtMs > maxAgeMs) return null;
+    if (parsed.savedAtMs > Date.now() || Date.now() - parsed.savedAtMs > maxAgeMs) return null;
     return { payload: parsed.payload, savedAtMs: parsed.savedAtMs };
   } catch (_) {
     return null;
@@ -610,8 +649,9 @@ export function loadMosCache(maxAgeMs = 60 * 60 * 1000) {
     const raw = store.getItem(STORAGE_KEYS.MOS_CACHE);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed.savedAtMs !== 'number' || !parsed.payload) return null;
-    if (Date.now() - parsed.savedAtMs > maxAgeMs) return null;
+    if (parsed?.signature !== MOS_SIGNATURE || !Number.isFinite(parsed.savedAtMs) ||
+        !Array.isArray(parsed.payload?.hourly?.time)) return null;
+    if (parsed.savedAtMs > Date.now() || Date.now() - parsed.savedAtMs > maxAgeMs) return null;
     return parsed.payload;
   } catch (_) {
     return null;

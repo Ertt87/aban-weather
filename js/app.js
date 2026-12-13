@@ -1,9 +1,14 @@
-import { abanTimeText, calendarDaysAt, fallbackSnapshot, snapshotTimeText, upcomingForecastHours } from './snapshot.js';
-import { hourRangeLabel } from './precipitation.js';
-import { ABAN_COORDS, MODEL_META, TIME_WINDOWS, hasEnsembleRange, temperatureRangeLabel, REFERENCE_DATASET, buildDynamicReferenceDataset, getAbanNowParts } from './config.js';
+import { addDaysIso } from './calendar.js';
+import { pageFor, previousDays, canGroup } from './period.js';
+import { prepareForecast, commitForecast } from './refresh.js';
+import { emptyForecast, abanTimeText, calendarDaysAt, fallbackSnapshot, snapshotTimeText } from './snapshot.js';
+import { $, escapeHtml, num, ZONE_BADGE_META, getZoneMeta } from './display.js';
+import { createCurrentView, hasCurrentWeather } from './current-view.js';
+import { createInspectorView } from './inspector-view.js';
+import { createStripView } from './strip-view.js';
+import { ABAN_COORDS, MODEL_META, TIME_WINDOWS, hasEnsembleRange, temperatureRangeLabel, getAbanNowParts } from './station.js';
 import { cToF, msToMph, formatSignedC, computeFieldOpsMetrics, toFiniteNumber } from './physics.js';
 import {
-  buildUnifiedDataset,
   mergeArchiveDaysIntoDataset,
   computeDayWindowStats,
   buildPentadSummary, hasDryWindow,
@@ -26,8 +31,6 @@ import {
   testGoogleApiKey,
 } from './api.js';
 import {
-  getWeatherSvg,
-  renderDiurnalChart,
   renderTempEnsembleChart,
   renderPrecipSnowChart,
   renderWindPressureChart,
@@ -37,37 +40,11 @@ import {
 // ============================================================================
 // CONSTANTS & APPLICATION STATE
 // ============================================================================
-const PRECIP_PHASE_LABELS = {
-  dry: 'Сухо',
-  rain: 'Дождь',
-  sleet: 'Мокрый снег',
-  freezing_rain: 'Гололёд',
-  snow: 'Снег',
-};
-
-const ZONE_BADGE_META = {
-  archive: { short: 'Арх', label: 'Архив', cls: 'zone-pill--archive' },
-  deterministic: { short: '1–10 дн.', label: 'Прогноз на 1–10 дней', cls: 'zone-pill--deterministic' },
-  extended_ensemble: { short: '11–16 дн.', label: 'Прогноз на 11–16 дней', cls: 'zone-pill--extended_ensemble' },
-  subseasonal: { short: 'Тренд', label: 'Тренд 17–35д', cls: 'zone-pill--subseasonal' },
-  // Far-range day that no ensemble covers: the numbers are a seasonal estimate, not a forecast
-  climatology: { short: 'Оценка', label: 'Сезонная оценка', cls: 'zone-pill--subseasonal' },
-};
-
-function isClimatologyOnlyDay(day) {
-  return day?.zone === 'subseasonal' && day.hasForecast !== true && day.dataQuality?.ensembleBacked === false;
-}
-
-function getZoneMeta(day, fallbackKey = 'deterministic') {
-  if (isClimatologyOnlyDay(day)) return ZONE_BADGE_META.climatology;
-  return ZONE_BADGE_META[day?.zone] || ZONE_BADGE_META[fallbackKey];
-}
-
 const SOURCE_MODE_LABELS = {
-  hybrid: '⚡ Супер-Ансамбль',
+  hybrid: 'Ансамбль моделей',
   google_wn3: '🛰️ WeatherNext 3',
   open_meteo: '🌍 Open-Meteo (16д+35д)',
-  offline_cache: '💾 Офлайн-кэш',
+  offline_cache: 'Офлайн-кэш',
 };
 
 const PRESET_LABELS = {
@@ -79,13 +56,6 @@ const PRESET_LABELS = {
   '35d': '35 дней',
   weekend: 'Выходные',
   custom: 'Произвольный',
-};
-
-const FILTER_LABELS = {
-  frost: 'Заморозки',
-  ice_blizzard: 'Гололедица/Метель',
-  precip: 'Осадки ≥15%',
-  clear: 'Сухие окна',
 };
 
 function getSourceModeDetailText(mode) {
@@ -122,6 +92,7 @@ const state = {
   snapshotOrigin: 'reference',
   clock: getAbanNowParts(),
   lastRefreshError: null,
+  storageWarning: null,
   followCurrentHour: true,
   isLoading: false,
   apiKey: getApiKey(),
@@ -152,31 +123,16 @@ const state = {
 };
 
 // ============================================================================
-// UTILITY & FORMATTING HELPERS
+// View components share unit-aware formatting. Only the controller owns network and storage effects.
 // ============================================================================
-function $(id) {
-  return document.getElementById(id);
-}
+const format = { formatWind, formatTemp, formatTempCompact, formatTempSecondary, formatSoilCompact,
+  formatPrecip, formatSnowCm, formatSignedInt, formatShiftPrecip, getPressurePair };
+const { renderCurrentConditions, renderUpcomingHours } = createCurrentView({ state, getAllDays, getTodayDay, format });
+const { renderDayInspector, selectedWindow, revealSelectedHour, drawHourlyWindow } = createInspectorView({
+  state, getAllDays, getSelectedPeriodDays, getUiChartState, handleSelectHour, format
+});
+const renderForecastStrip = createStripView({ state, getSelectedPeriodDays, visiblePage, format });
 
-function escapeHtml(val) {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/**
- * Coerces a value headed for an HTML template to a finite number. Dataset fields can originate
- * from an imported file or from localStorage, so nothing is interpolated into markup raw.
- */
-function num(val, fallback = 0) {
-  const n = typeof val === 'number' ? val : Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-/** "≈" marks a value that is an estimate (climatology / air-temperature heuristic), not model data. */
 function approxMark(isEstimated) {
   return isEstimated ? '≈' : '';
 }
@@ -189,11 +145,6 @@ function formatSnowCm(cm, isEstimated = false, decimals = 1) {
 function formatSoilCompact(c, isEstimated = false) {
   const txt = formatTempCompact(c);
   return txt === '—' ? txt : `${approxMark(isEstimated)}${txt}`;
-}
-
-function addDaysIso(isoDate, deltaDays) {
-  const [y, m, d] = String(isoDate).split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
 }
 
 /**
@@ -247,8 +198,15 @@ function formatShiftPrecip(period) {
   return 'Нет данных за интервал';
 }
 
-function usePentads(days) {
-  return state.groupByPentad && days.length > 14 && days.every(d => d.hasForecast !== false);
+function visiblePage(days = getSelectedPeriodDays()) {
+  return pageFor(days, state.selectedDayId, state.groupByPentad);
+}
+
+function showPage(delta) {
+  const days = getSelectedPeriodDays();
+  const { start, size } = visiblePage(days);
+  const day = days[start + delta * size];
+  if (day) selectDay(day.id);
 }
 
 function formatWind(ms, mphOverride = null) {
@@ -430,13 +388,11 @@ function applyPeriodPreset(presetKey, { silent = false } = {}) {
 function hasMissingArchiveDates(startIso, endIso, todayIso) {
   const cappedEnd = endIso < todayIso ? endIso : todayIso;
   if (startIso > cappedEnd) return false;
-  const loadedSet = new Set(getAllDays().map((d) => d.isoDate));
+  const loadedSet = new Set(getAllDays().filter(d => d.hasForecast !== false).map(d => d.isoDate));
   let cur = startIso;
-  let guard = 0;
-  while (cur <= cappedEnd && guard < 400) {
+  while (cur <= cappedEnd) {
     if (!loadedSet.has(cur)) return true;
     cur = addDaysIso(cur, 1);
-    guard++;
   }
   return false;
 }
@@ -512,7 +468,7 @@ async function handleCustomDateRangeChange(changedSide) {
       hint.className = 'text-[11px] font-mono text-sky-300';
     }
     try {
-      archiveResult = await fetchCustomArchiveRange(startIso, fetchEnd, { signal });
+      archiveResult = await fetchCustomArchiveRange(startIso, fetchEnd, { signal, offline: state.sourceMode === 'offline_cache' });
       if (signal.aborted) return;
     } catch (err) {
       if (signal.aborted) return;
@@ -561,6 +517,10 @@ function setLoadingState(loading) {
   if (btn) btn.disabled = loading;
   if (icon) icon.classList.toggle('animate-spin-fast', loading);
   renderHeader();
+  if (state.dataset) {
+    renderCurrentConditions();
+    if (!loading && !$('coverageNotice').hidden) renderFiltersAndKpis();
+  }
 }
 
 function beginSnapshotSelection() {
@@ -574,6 +534,8 @@ function beginSnapshotSelection() {
 async function refreshWeatherData(showNotice = true) {
   const signal = beginSnapshotSelection();
   if (state.sourceMode === 'offline_cache') {
+    state.storageWarning = null;
+    unloadWindyRadar();
     state.lastRefreshError = null;
     setLoadingState(false);
     const cached = loadDatasetCache();
@@ -591,7 +553,7 @@ async function refreshWeatherData(showNotice = true) {
       updateAllViews();
       if (showNotice) showToast('Загружен локальный офлайн-кэш');
     } else {
-      state.dataset = buildDynamicReferenceDataset();
+      state.dataset = emptyForecast(getAbanNowParts().isoDate);
       state.snapshotOrigin = 'reference';
       applyPeriodPreset('10d', { silent: true });
       updateAllViews();
@@ -619,33 +581,10 @@ async function refreshWeatherData(showNotice = true) {
   const applyBundle = (rawBundle) => {
     if (signal.aborted) return null;
 
-    const prevDays = (state.dataset?.days || []).filter((d) => d.isArchive && d.hasForecast !== false);
-    const baseUnified = buildUnifiedDataset(rawBundle, {
-      mosCache: state.dataset?.mos?.bestModelId ? state.dataset.mos : null,
-    });
-    if (!baseUnified.days.some(d => d.hasForecast !== false)) {
-      if (rawBundle.isPartial) return null;
-      throw new Error('метеосерверы вернули пустой прогноз');
-    }
-
-    // Preserve any lazily loaded custom historical archive slices (older than 14d past_days)
-    const earliestNewIso = baseUnified.days[0]?.isoDate;
-    const customOlderArchive = earliestNewIso
-      ? prevDays.filter((d) => d.isoDate < earliestNewIso)
-      : [];
-    const unified = customOlderArchive.length
-      ? mergeArchiveDaysIntoDataset(baseUnified, customOlderArchive)
-      : baseUnified;
-
-    state.dataset = unified;
-    state.snapshotOrigin = 'live';
-    state.lastRefreshError = null;
-    if (!rawBundle.isPartial) {
-      // Persist the forecast slice only: custom archive ranges already live in the 5-slot LRU,
-      // and multi-year ranges would blow the localStorage quota.
-      saveDatasetCache(baseUnified);
-      state.lastFetchMs = Date.now();
-    }
+    const selection = prepareForecast(rawBundle, state.snapshotOrigin === 'file' ? null : state.dataset);
+    if (!selection) return null;
+    Object.assign(state, commitForecast(selection, saveDatasetCache, loadDatasetCache));
+    if (!rawBundle.isPartial) state.lastFetchMs = Date.now();
 
     if (state.activePreset !== 'custom') {
       applyPeriodPreset(state.activePreset, { silent: true });
@@ -653,7 +592,7 @@ async function refreshWeatherData(showNotice = true) {
       ensureSelectionConsistency();
     }
     updateAllViews();
-    return unified;
+    return selection.dataset;
   };
 
   try {
@@ -667,12 +606,12 @@ async function refreshWeatherData(showNotice = true) {
     });
 
     const unified = applyBundle(rawBundle);
-    if (unified && showNotice) {
+    if (unified && showNotice && !state.storageWarning) {
       showToast(`Обновлено: ${unified.sourceLabel} (${unified.latencyMs} мс)`);
     }
   } catch (err) {
     if (signal.aborted) return;
-    const fallback = fallbackSnapshot(state.dataset, state.snapshotOrigin, loadDatasetCache());
+    const fallback = fallbackSnapshot(state.dataset, state.snapshotOrigin, state.storageWarning ? null : loadDatasetCache());
     state.dataset = fallback.dataset;
     state.snapshotOrigin = fallback.origin;
     state.lastRefreshError = { atMs: state.lastAttemptMs, message: err?.message || 'Нет ответа от сервера' };
@@ -726,13 +665,13 @@ function setDataSourceMode(mode) {
 // RENDERING: HEADER & SECTION 1 (CURRENT + CONTROL MILESTONE)
 // ============================================================================
 function snapshotSourceText() {
-  if (state.dataset?.sourceType === 'reference_wn3') return 'Показан сезонный пример';
+  if (state.dataset?.sourceType === 'reference_wn3') return 'Доступен только сезонный пример без прогноза';
   return { disk: 'Показан локальный кэш', saved: 'Показан последний сохранённый прогноз',
     memory: 'Показан последний прогноз из памяти', file: 'Показан импортированный снимок' }[state.snapshotOrigin] || '';
 }
 
 function renderHeader() {
-  const ds = state.dataset || REFERENCE_DATASET;
+  const ds = state.dataset;
   const pill = $('liveStatusPill');
   const dot = $('liveStatusDot');
   const text = $('liveStatusText');
@@ -761,6 +700,18 @@ function renderHeader() {
     pulse = true;
   }
 
+  if (state.storageWarning && !state.isLoading) {
+    pillLabel = 'ИЗ ПАМЯТИ';
+    pillCls = 'status-pill status-pill--cache';
+    pulse = false;
+  }
+  const warning = $('storageWarning');
+  warning.hidden = !state.storageWarning;
+  warning.textContent = state.storageWarning
+    ? 'Прогноз только в памяти. ' + (state.storageWarning.savedAt
+      ? 'Офлайн доступна копия от ' + abanTimeText(Date.parse(state.storageWarning.savedAt)) + '.'
+      : state.storageWarning.cleared ? 'Офлайн-копия удалена.' : 'Офлайн-копии нет. Проверьте доступ к хранилищу и свободное место.') : '';
+
   if (pill) pill.className = pillCls;
   if (text) text.textContent = pillLabel;
   if (dot) dot.className = pulse ? 'status-dot status-dot--pulse' : 'status-dot';
@@ -782,16 +733,16 @@ function renderHeader() {
   const pendingCount = channelList.filter((ch) => ch?.status === 'pending').length;
   const syncEl = $('syncTimestampText');
   if (syncEl) {
-    const lat = ds.latencyMs ? ` • ${num(ds.latencyMs)} мс` : '';
     const pendTag = pendingCount > 0 ? ` • ⏳ ещё ${pendingCount} канал.` : '';
     syncEl.textContent = ds.sourceType === 'reference_wn3'
-      ? 'Сезонный пример • нет данных прогноза'
-      : `${snapshotTimeText(ds)}${state.snapshotOrigin === 'live' ? lat + pendTag : state.isLoading ? ' • Обновление…' : ''}`;
+      ? 'Нет свежего прогноза'
+      : `${snapshotTimeText(ds)}${state.snapshotOrigin === 'live' ? pendTag : state.isLoading ? ' • Обновление…' : ''}`;
   }
   const alertBtn = $('channelsAlertBtn');
   if (alertBtn) {
+    alertBtn.setAttribute('aria-label', 'Диагностика. Каналов с проблемами — ' + problemCount);
     alertBtn.classList.toggle('hidden', problemCount === 0);
-    alertBtn.textContent = problemCount > 0 ? `⚠️ ${problemCount} канал.` : '';
+    alertBtn.textContent = problemCount > 0 ? `⚠ ${problemCount}` : '';
   }
   const diagBadge = $('modalDiagBadge');
   if (diagBadge) {
@@ -828,146 +779,6 @@ function renderHeader() {
           ? 'btn-action btn-action--solid font-mono'
           : 'btn-action font-mono';
     }
-  }
-}
-
-function hasCurrentWeather(cur) {
-  return cur && cur.hasMeasurements !== false && (
-    Boolean(cur.condRu) || ['tempC', 'humidity', 'windMs', 'gustMs', 'precipMm', 'cloudCoverPct',
-      'pressureStationMm', 'pressureMslMm', 'snowDepthCm', 'dewPointC', 'uv', 'feelsC', 'wetBulbC', 'soil0C']
-      .some(key => toFiniteNumber(cur[key]) !== null)
-  );
-}
-
-function renderCurrentConditions() {
-  const ds = state.dataset || REFERENCE_DATASET;
-  const cur = ds.current || {};
-  const cp = ds.controlPoint || {};
-  const aq = ds.airQuality || {};
-  const today = getTodayDay();
-
-  const estimateMs = Date.parse(cur.estimateAtIso || ds.receivedAtIso);
-  const previousDate = Number.isFinite(estimateMs) && getAbanNowParts(estimateMs).isoDate !== state.clock.isoDate;
-  const isSnapshot = ds.sourceType !== 'reference_wn3' && (state.snapshotOrigin !== 'live' || previousDate);
-  $('currentSummaryTitle').textContent = isSnapshot ? 'Оценка погоды из снимка' : 'Сейчас в п. Абан';
-  $('currentObsTimeBadge').textContent = ds.sourceType === 'reference_wn3'
-    ? 'Сезонный пример для Абана'
-    : ds.current?.obsTimeLabel || (Number.isFinite(Date.parse(ds.receivedAtIso)) ? abanTimeText(Date.parse(ds.receivedAtIso)) : ds.syncedAt || 'Время оценки неизвестно');
-  const hasCurrent = hasCurrentWeather(cur);
-  $('currentSummaryBody').hidden = !hasCurrent;
-  if (!hasCurrent) $('currentObsTimeBadge').textContent = 'Нет данных о текущей погоде';
-  $('currentWeatherIcon').innerHTML = cur.iconType ? getWeatherSvg(cur.iconType, 'w-14 h-14') : '';
-
-  $('currentTempDisplay').textContent = formatTemp(cur.tempC, cur.tempF, state.unit === 'dual');
-  $('currentTempSecondary').textContent = state.unit === 'dual' || cur.tempC == null ? '' : `(${formatTempSecondary(cur.tempC, cur.tempF)})`;
-  $('currentCondText').textContent = cur.condRu || '—';
-  $('currentFeelsDisplay').textContent = formatTemp(cur.feelsC, cur.feelsF, true);
-  $('currentWetBulbDisplay').textContent = formatTemp(cur.wetBulbC, null, false);
-
-  $('currentWindDirTag').textContent =
-    toFiniteNumber(cur.windDeg) !== null ? `${Math.round(cur.windDeg)}° ${cur.windDirShort || '—'}` : '—';
-  $('currentWindDisplay').textContent = formatWind(cur.windMs, cur.windMph);
-  $('currentGustSub').textContent = `Порывы ${formatWind(cur.gustMs, cur.gustMph)}`;
-
-  const phaseRu = PRECIP_PHASE_LABELS[cur.precipPhase] || cur.precipPhase || '—';
-  $('currentPrecipPhaseTag').textContent = phaseRu;
-  $('currentPrecipPeriod').textContent = cur.precipPeriodLabel || 'Осадки и снег';
-  $('currentPrecipProbDisplay').textContent = formatPrecip(cur.precipMm, cur.precipProb);
-  $('currentSnowDepthDisplay').textContent = cur.snowEstimated
-    ? `Покров: ${formatSnowCm(cur.snowDepthCm, true)} см (сезонная оценка)`
-    : `Покров: ${formatSnowCm(cur.snowDepthCm)} см`;
-
-  $('currentHumidityDisplay').textContent = cur.humidity == null ? '—' : `${cur.humidity}%`;
-  $('currentHumidityBar').style.width = `${Math.min(100, Math.max(0, Number(cur.humidity ?? 0)))}%`;
-  $('currentDewPointDisplay').textContent = `Td: ${formatTempCompact(cur.dewPointC)}`;
-  $('currentCloudDisplay').textContent = `Облачность: ${cur.cloudCoverPct == null ? '—' : cur.cloudCoverPct + '%'}`;
-
-  const pPair = getPressurePair(cur);
-  $('currentPressureRefLabel').textContent = `Давление (${pPair.label})`;
-  $('currentPressureDisplay').textContent = pPair.has ? `${pPair.mmText} (${pPair.hpaText})` : '— (нет данных)';
-  $('currentUvTag').textContent = `УФ: ${cur.uv ?? '—'}`;
-
-  const dp3 = toFiniteNumber(cur.deltaP3hMm);
-  const dp24 = toFiniteNumber(cur.deltaP24hMm);
-  const dpEl = $('currentDeltaPBadge');
-  dpEl.textContent = `ΔP3ч: ${formatSignedInt(dp3)} • ΔP24ч: ${formatSignedInt(dp24)}`;
-  dpEl.className =
-    Math.abs(dp24 ?? 0) >= 6 || Math.abs(dp3 ?? 0) >= 3
-      ? 'metric-box__sub text-rose-400 font-bold'
-      : 'metric-box__sub text-slate-400';
-
-  // 4-layer soil preview
-  const soilEst = Boolean(cur.soilEstimated);
-  $('currentSoil0').textContent = formatSoilCompact(cur.soil0C, soilEst);
-  $('currentSoil6').textContent = formatSoilCompact(cur.soil6C, soilEst);
-  $('currentSoil18').textContent = formatSoilCompact(cur.soil18C, soilEst);
-  $('currentSoil54').textContent = formatSoilCompact(cur.soil54C, soilEst);
-
-  // Honesty note: say out loud when soil / snow are estimates rather than model output
-  const qualityEl = $('currentDataQualityNote');
-  if (qualityEl) {
-    const companionStatus = ds.channels?.openMeteoCompanion?.status;
-    const parts = [];
-    if (soilEst) parts.push('почва — оценка по воздуху');
-    if (cur.snowEstimated) parts.push('снег — сезонная оценка');
-    if (parts.length) {
-      const reason =
-        companionStatus === 'pending'
-          ? 'канал почвы/снега ещё загружается'
-          : companionStatus === 'error'
-          ? 'канал почвы/снега недоступен'
-          : 'нет данных модели';
-      qualityEl.textContent = `≈ ${parts.join(', ')} (${reason})`;
-      qualityEl.classList.remove('hidden');
-    } else {
-      qualityEl.textContent = '';
-      qualityEl.classList.add('hidden');
-    }
-  }
-
-  // Air quality badge
-  const aqiEl = $('currentAqiBadge');
-  const aqiVal = aq?.aqi !== null && aq?.aqi !== undefined ? aq.aqi : '—';
-  const pmVal = aq?.pm25 !== null && aq?.pm25 !== undefined ? `${aq.pm25} мкг/м³` : '—';
-  const hasAirQuality = aq.aqi != null || aq.pm25 != null;
-  aqiEl.textContent = hasAirQuality ? `AQI ${aqiVal} • PM2.5 ${pmVal} (${aq.statusRu || 'н/д'})` : 'Нет данных о качестве воздуха';
-  aqiEl.className =
-    aq?.smogRisk === 'high'
-      ? 'font-bold text-rose-400'
-      : aq?.smogRisk === 'moderate'
-      ? 'font-bold text-amber-300'
-      : aq.aqi == null ? 'font-bold text-slate-400' : 'font-bold text-emerald-300';
-
-  // Astronomy (Sunrise/Sunset/Daylight)
-  if (today?.astronomy?.sunriseStr && today.astronomy.sunsetStr && today.astronomy.daylightHours != null) {
-    $('currentAstroText').textContent = `${today.astronomy.sunriseStr}–${today.astronomy.sunsetStr} (${today.astronomy.daylightHours} ч)`;
-  } else {
-    $('currentAstroText').textContent = '—';
-  }
-
-  // Dynamic Control Milestone (+3h & nearest 08:00/20:00 shift anchor)
-  $('controlPointTitle').textContent = isSnapshot ? 'Контрольный репер снимка' : 'Контрольный репер';
-  $('controlTargetBadge').textContent = cp.targetLabel || (ds.controlPoint ? 'Смена' : 'Нет данных');
-  $('controlCondBadge').textContent = cp.badgeRu || '—';
-  $('controlIcon').innerHTML = cp.tempC == null ? '' : getWeatherSvg(cp.iconType || 'partly-sunny', 'w-9 h-9');
-  $('controlTemp').textContent = formatTemp(cp.tempC, cp.tempF, state.unit === 'dual');
-  $('controlFeels').textContent = `Ощущ. ${formatTemp(cp.feelsC)}`;
-  $('controlCondDesc').textContent = cp.condRu || '—';
-  $('controlPrecip').textContent = formatPrecip(null, cp.precipProb);
-  $('controlWind').textContent = `${formatWind(cp.windMs, cp.windMph)} ${cp.windDirShort || ''}`;
-  $('controlSoil0').textContent = formatSoilCompact(cp.soil0C, soilEst);
-
-  $('controlNext3hLabel').textContent = cp.next3hLabel || 'Через 3 ч';
-  $('controlNext3hTemp').textContent = formatTemp(cp.next3hTempC, null, state.unit === 'dual');
-  const diff3h = Number.isFinite(cp.next3hTempC) && Number.isFinite(cur.tempC) ? cp.next3hTempC - cur.tempC : null;
-  $('controlNext3hDetails').textContent =
-    cp.next3hTempC == null ? 'Нет прогноза' : diff3h === null ? 'Нет текущей температуры для сравнения' : Math.abs(diff3h) < 0.3 ? 'Без резкого сдвига' : `Тренд ${diff3h > 0 ? '+' : ''}${diff3h.toFixed(1)}°C`;
-
-  // Today extremes
-  if (today) {
-    $('todayExtremesLabel').textContent = today.hasForecast === false ? `Сегодня (${today.dateStr}) · нет прогноза` : `Сегодня (${today.dateStr}):`;
-    $('todayMinBadge').textContent = formatTemp(today.minC, today.minF);
-    $('todayMaxBadge').textContent = formatTemp(today.maxC, today.maxF);
   }
 }
 
@@ -1032,7 +843,7 @@ function renderFiltersAndKpis() {
   }
 
   // Pentad toggle (>14 days)
-  const showPentadOption = count > 14 && periodDays.every(d => d.hasForecast !== false);
+  const showPentadOption = canGroup(periodDays);
   $('pentadToggleWrap')?.classList.toggle('hidden', !showPentadOption);
   $('stripPentadToggleBtn')?.classList.toggle('hidden', !showPentadOption);
   $('tableViewModeToggle')?.classList.toggle('hidden', !showPentadOption);
@@ -1052,7 +863,8 @@ function renderFiltersAndKpis() {
   // Horizontally scrollable color-coded confidence timeline strip
   const track = $('confidenceTimelineTrack');
   if (track) {
-    track.innerHTML = allDays
+    const timeline = allDays.length > 70 ? visiblePage(periodDays).days : allDays;
+    track.innerHTML = timeline
       .map((d) => {
         const inRange = d.isoDate >= state.startIso && d.isoDate <= state.endIso;
         const isEdge = d.isoDate === state.startIso || d.isoDate === state.endIso;
@@ -1082,13 +894,19 @@ function renderFiltersAndKpis() {
   if (activeDay?.astronomy) {
     $('windowDaylightSpanHint').textContent = `${activeDay.astronomy.sunriseStr}–${activeDay.astronomy.sunsetStr}`;
   }
-  const sampleWinStats = activeDay ? computeDayWindowStats(activeDay, state.timeWindow) : { activeHours: [] };
-  $('windowHoursCount').textContent = `${sampleWinStats.activeHours.length}/24 ч`;
+  const sampleWinStats = activeDay ? selectedWindow(activeDay) : { activeHours: [] };
+  $('windowHoursCount').textContent = sampleWinStats.temperatureHours + '/' + sampleWinStats.expectedHours + ' ч с температурой';
 
   // Compute KPI summaries across periodDays
   if (!periodDays.length) return;
   const covered = periodDays.filter(d => d.hasForecast !== false);
-  $('periodSumDaysCount').textContent = `С прогнозом: ${covered.length} из ${count}`;
+  const span = Math.round((Date.parse(lastDay.isoDate) - Date.parse(firstDay.isoDate)) / 86400000) + 1;
+  const requested = { '3d': 3, '7d': 7, '10d': 10, '16d': 16, '35d': 35 }[state.activePreset] || span;
+  const notice = $('coverageNotice');
+  notice.hidden = state.dataset.sourceType === 'reference_wn3' || covered.length === requested;
+  notice.textContent = notice.hidden ? '' : 'Данные есть за ' + covered.length + ' из ' + requested +
+    ' дней. ' + (state.isLoading ? 'Остальные каналы ещё загружаются.' : 'Пробелы оставлены без прогноза.');
+  $('periodSumDaysCount').textContent = `С данными: ${covered.length} из ${requested}`;
   $('periodSumDateSpan').textContent = `${firstDay.dateStr} – ${lastDay.dateStr}`;
   $('periodSumZones').closest('.kpi-grid').toggleAttribute('data-no-forecast', !covered.length);
   $('drawerChipSource').textContent = SOURCE_MODE_LABELS[state.sourceMode];
@@ -1182,7 +1000,7 @@ function renderFiltersAndKpis() {
       : 'К сезонной оценке: —';
   $('periodSumWindowAvg').textContent = `Окно (${winCfg.shortLabel}): ${formatTemp(avgWinC)}`;
 
-  $('periodSumPrecipMm').textContent = covered.length === count && covered.every(d => Number.isFinite(d.precipMm)) ? `Σ ${formatPrecip(sumPrecipMm)}` : '—';
+  $('periodSumPrecipMm').textContent = covered.length === span && covered.every(d => Number.isFinite(d.precipMm)) ? `Σ ${formatPrecip(sumPrecipMm)}` : '—';
   $('periodSumSnowCm').textContent = `❄ до ${formatSnowCm(maxSnowCm, maxSnowEstimated)} см${maxSnowEstimated ? ' (сезонная оценка)' : ''}`;
   $('periodSumDryDays').textContent = `Сухих дней: ${dryDays} из ${covered.length}`;
 
@@ -1193,185 +1011,9 @@ function renderFiltersAndKpis() {
 // ============================================================================
 // RENDERING: SECTION 2 (FORECAST STRIP & RISK FILTERS)
 // ============================================================================
-function matchesRiskFilter(day, filterKey, prevDays = []) {
-  if (filterKey === 'all') return true;
-  if (day.hasForecast === false) return false;
-  if (filterKey === 'frost') return day.minC < 0;
-  if (filterKey === 'ice_blizzard') {
-    const ops = computeFieldOpsMetrics(day, prevDays);
-    return ['moderate', 'high', 'severe'].includes(ops.roadRisk.level);
-  }
-  if (filterKey === 'precip') {
-    return (day.precipDay ?? 0) >= 15 || (day.precipNight ?? 0) >= 15 || (day.precipMm ?? 0) >= 0.5;
-  }
-  if (filterKey === 'clear') {
-    return hasDryWindow(day);
-  }
-  return true;
-}
-
-function renderForecastStrip() {
-  const container = $('forecastStripContainer');
-  const days = getSelectedPeriodDays();
-  if (!container || !days.length) return;
-
-  const firstDay = days[0];
-  const lastDay = days[days.length - 1];
-  $('stripSectionTitle').textContent = `Прогноз: ${firstDay.dateStr} – ${lastDay.dateStr} (${days.length} сут.)`;
-
-  const frostCount = days.filter((d) => matchesRiskFilter(d, 'frost')).length;
-  const iceCount = days.filter((d, i) => matchesRiskFilter(d, 'ice_blizzard', days.slice(0, i))).length;
-  const precipCount = days.filter((d) => matchesRiskFilter(d, 'precip')).length;
-  const clearCount = days.filter((d) => matchesRiskFilter(d, 'clear')).length;
-
-  $('filterBtn-all').textContent = `Все (${days.length})`;
-  $('filterLabel-frost').textContent = `Заморозки (${frostCount})`;
-  $('filterLabel-ice_blizzard').textContent = `Гололедица/Метель (${iceCount})`;
-  $('filterLabel-precip').textContent = `Осадки ≥15% (${precipCount})`;
-  $('filterLabel-clear').textContent = `Сухие окна (${clearCount})`;
-
-  ['all', 'frost', 'ice_blizzard', 'precip', 'clear'].forEach((f) => {
-    const btn = $(`filterBtn-${f}`);
-    btn?.classList.toggle('is-active', state.filter === f);
-    btn?.setAttribute('aria-pressed', String(state.filter === f));
-  });
-
-  const matchedCount = state.filter === 'all'
-    ? days.length
-    : state.filter === 'frost'
-    ? frostCount
-    : state.filter === 'ice_blizzard'
-    ? iceCount
-    : state.filter === 'precip'
-    ? precipCount
-    : clearCount;
-
-  const emptyNotice = $('filterEmptyNotice');
-  if (emptyNotice) {
-    const showEmpty = state.filter !== 'all' && matchedCount === 0;
-    emptyNotice.classList.toggle('hidden', !showEmpty);
-    if (showEmpty && $('filterEmptyText')) {
-      $('filterEmptyText').textContent = `В выбранном периоде нет дней по фильтру «${FILTER_LABELS[state.filter] || state.filter}».`;
-    }
-  }
-
-  const usePentad = usePentads(days);
-  container.classList.toggle('forecast-strip--pentad', usePentad);
-
-  if (usePentad) {
-    const pentads = buildPentadSummary(days);
-    container.innerHTML = pentads
-      .map((p) => {
-        const isSel = Array.isArray(p.dayIds) ? p.dayIds.includes(state.selectedDayId) : p.id === state.selectedDayId;
-        const zMeta = ZONE_BADGE_META[p.zone] || ZONE_BADGE_META.subseasonal;
-        const showSpread = p.zone === 'extended_ensemble' || p.zone === 'subseasonal';
-        const iconType = p.precipMm === null ? 'unknown' : p.precipPhase === 'snow' ? 'snow' : p.precipPhase === 'sleet' ? 'sleet' : p.precipMm > 5 ? 'rain-cloudy' : 'partly-sunny';
-
-        return `<button type="button" data-day-id="${escapeHtml(p.id)}" class="glass-card day-card ${isSel ? 'day-card-active' : ''}">
-          <div class="flex items-center justify-between gap-1">
-            <span class="zone-pill ${zMeta.cls}">${escapeHtml(zMeta.short)}</span>
-            <span class="text-[10px] font-mono text-slate-400">${num(p.dayCount)} дн.</span>
-          </div>
-          <div class="mt-1">
-            <div class="text-xs font-extrabold ${isSel ? 'text-sky-300' : 'text-white'}">${escapeHtml(p.label)}</div>
-            <div class="text-[10px] font-mono text-slate-400">Экстр.: ${formatTempCompact(p.absMinC)}..${formatTempCompact(p.absMaxC)}</div>
-          </div>
-          <div class="my-2 flex items-center justify-center">${getWeatherSvg(iconType, 'w-11 h-11')}</div>
-          <div class="flex flex-col gap-1">
-            <div class="flex items-baseline justify-between font-mono">
-              <span class="text-sm font-extrabold text-white">${formatTempCompact(p.maxC, p.maxF)}</span>
-              <span class="text-xs font-bold ${p.minC < 0 ? 'text-cyan-300' : 'text-slate-400'}">${formatTempCompact(p.minC, p.minF)}</span>
-            </div>
-            ${showSpread && Number.isFinite(p.minP25C) && Number.isFinite(p.maxP75C) ? `<div title="${escapeHtml(temperatureRangeLabel(p))}" class="text-[10px] font-mono text-purple-300">${hasEnsembleRange(p) ? 'P25–P75' : 'Диапазон'}: ${formatTempCompact(p.minP25C)}..${formatTempCompact(p.maxP75C)}</div>` : ''}
-            <div class="flex items-center justify-between text-[10px] font-mono pt-1" style="border-top:1px solid rgba(30,41,59,0.85)">
-              <span class="text-cyan-300">${formatPrecip(p.precipMm)} • ❄${formatSnowCm(p.snowDepthCm, p.dataQuality?.snowEstimated)}см</span>
-              <span class="text-slate-300 font-bold">${escapeHtml(p.windDirShort || '—')}</span>
-            </div>
-          </div>
-        </button>`;
-      })
-      .join('');
-    return;
-  }
-
-  container.innerHTML = days
-    .map((day, idx) => {
-      const isSelected = day.id === state.selectedDayId;
-      const isMatch = matchesRiskFilter(day, state.filter, days.slice(0, idx));
-      if (day.hasForecast === false) {
-        return `<button type="button" data-day-id="${escapeHtml(day.id)}"${isSelected ? ' aria-current="date"' : ''} class="glass-card day-card ${isSelected ? 'day-card-active' : ''} ${!isMatch ? 'day-card-dimmed' : ''}">
-          <span class="font-bold">${escapeHtml(day.dayShort)}, ${escapeHtml(day.dateStr)}</span>
-          <span class="text-xs text-slate-400">Нет прогноза</span></button>`;
-      }
-      const zMeta = getZoneMeta(day);
-      const showSpread = day.zone === 'extended_ensemble' || day.zone === 'subseasonal' || day.offsetFromToday >= 10;
-      const maxPrecip = Math.max(...[day.precipDay, day.precipNight].filter(Number.isFinite));
-      const iconName = state.timeWindow === 'night' ? day.nightIconType : day.iconType;
-      const storm = iconName === 'thunderstorm' || iconName === 'thunder-hail';
-
-      return `<button type="button" data-day-id="${escapeHtml(day.id)}"${isSelected ? ' aria-current="date"' : ''} class="glass-card day-card ${isSelected ? 'day-card-active' : ''} ${!isMatch ? 'day-card-dimmed' : ''}">
-        <div class="flex items-center justify-between gap-1">
-          <span class="zone-pill ${zMeta.cls}">${escapeHtml(zMeta.short)}</span>
-          ${num(day.snowDepthCm) > 0 ? `<span class="text-[10px] font-mono text-cyan-300">❄${formatSnowCm(day.snowDepthCm, day.dataQuality?.snowEstimated, 0)}см</span>` : ''}
-        </div>
-        <div class="mt-1">
-          <div class="text-xs font-extrabold ${isSelected ? 'text-sky-300' : 'text-white'}">${escapeHtml(day.dayShort)}, ${escapeHtml(day.dateStr)}</div>
-          <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(day.label || '')}</div>
-        </div>
-        <div class="my-2 flex items-center justify-center">${getWeatherSvg(iconName || 'partly-sunny', 'w-11 h-11')}</div>
-        ${storm ? `<div class="text-xs text-amber-300">${escapeHtml(state.timeWindow === 'night' ? day.nightCond : day.dayCond)}</div>` : ''}
-        <div class="flex flex-col gap-1">
-          <div class="flex items-baseline justify-between font-mono">
-            <span class="text-sm font-extrabold text-white">${formatTempCompact(day.maxC, day.maxF)}</span>
-            <span class="text-xs font-bold ${day.minC < 0 ? 'text-cyan-300' : 'text-slate-400'}">${formatTempCompact(day.minC, day.minF)}</span>
-          </div>
-          ${showSpread && Number.isFinite(day.minP25C) && Number.isFinite(day.maxP75C) ? `<div title="${escapeHtml(temperatureRangeLabel(day))}" class="text-[10px] font-mono text-purple-300 truncate">${hasEnsembleRange(day) ? 'P25–P75' : 'Диапазон'}: ${formatTempCompact(day.minP25C)}..${formatTempCompact(day.maxP75C)}</div>` : ''}
-          <div class="flex items-center justify-between text-[10px] font-mono pt-1" style="border-top:1px solid rgba(30,41,59,0.85)">
-            <span class="text-cyan-300">${escapeHtml(formatPrecip(day.precipMm, maxPrecip))}</span>
-            <span class="text-slate-300 font-bold">${escapeHtml(day.windDirShort || '—')}</span>
-          </div>
-        </div>
-      </button>`;
-    })
-    .join('');
-}
-
 // ============================================================================
 // RENDERING: SECTION 3 (DAY INSPECTOR, DIURNAL CHART & 4 FIELD OPS CARDS)
 // ============================================================================
-function updateSelectedHourBar(day) {
-  const winCfg = TIME_WINDOWS[state.timeWindow] || TIME_WINDOWS.full;
-  const winStats = computeDayWindowStats(day, state.timeWindow);
-  const hours = winStats.hours || [];
-  const selPt = hours.find(p => p.hour === state.selectedHourSlot);
-
-  $('inspectorWindowLabel').textContent = `Окно: ${winCfg.shortLabel}`;
-  $('diurnalWindowAvgTemp').textContent = formatTemp(winStats.avgC, winStats.avgF);
-  $('diurnalWindowMinMax').textContent = `Min/Max: ${formatTempCompact(winStats.minC)} .. ${formatTempCompact(winStats.maxC)}`;
-
-  $('selectedHourPrecipLabel').textContent = selPt ? `Осадки ${hourRangeLabel(selPt.hour)}` : 'Осадки за час';
-  if (selPt) {
-    const pPair = getPressurePair(selPt);
-    const phaseRu = PRECIP_PHASE_LABELS[selPt.precipPhase] || selPt.precipPhase;
-    $('selectedHourTitle').textContent = `Час (${selPt.hourStr}):`;
-    $('selectedHourTemp').textContent = `${formatTemp(selPt.tempC, selPt.tempF)} (Ощущ. ${formatTemp(selPt.feelsC)})`;
-    $('selectedHourWetBulb').textContent = `Tw: ${formatTempCompact(selPt.wetBulbC)} • Td: ${formatTempCompact(selPt.dewPointC)}`;
-    $('diurnalWindowWind').textContent = `${formatWind(selPt.windMs, selPt.windMph)} (пор. ${formatWind(selPt.gustMs)}) ${selPt.windDirShort || ''}`;
-    $('diurnalWindowPressure').textContent = pPair.has ? `Давл.: ${pPair.mmText} (${pPair.label})` : 'Давл.: — (нет данных)';
-    const condition = selPt.weather?.ru ? ` • ${selPt.weather.ru}` : '';
-    $('diurnalWindowPrecip').textContent = formatPrecip(selPt.precipMm, selPt.precipProb, phaseRu) + condition;
-    $('diurnalWindowSoil').textContent = `Почва 0см: ${formatSoilCompact(selPt.soil0C, day.dataQuality?.soilEstimated)}`;
-  } else {
-    $('selectedHourTitle').textContent = hours.length ? `Нет данных на ${hourRangeLabel(state.selectedHourSlot)}` : 'Диапазон суток:';
-    $('selectedHourTemp').textContent = `${formatTemp(day.minC, day.minF)} .. ${formatTemp(day.maxC, day.maxF)}`;
-    $('selectedHourWetBulb').textContent = 'Без почасовой сетки';
-    $('diurnalWindowWind').textContent = `${formatWind(day.windMs, day.windMph)} ${day.windDirShort || ''}`;
-    $('diurnalWindowPressure').textContent = `Давл.: ${getPressurePair(day).mmText}`;
-    $('diurnalWindowPrecip').textContent = '—';
-    $('diurnalWindowSoil').textContent = `Почва 0см: ${formatSoilCompact(day.soil0C, day.dataQuality?.soilEstimated)}`;
-  }
-}
-
 function getUiChartState() {
   return {
     unit: state.unit,
@@ -1385,243 +1027,30 @@ function getUiChartState() {
   };
 }
 
-function renderUpcomingHours() {
-  const slots = upcomingForecastHours(getAllDays(), state.clock);
-  $('upcomingHours').innerHTML = slots.map(slot => {
-    const time = String(slot.hour).padStart(2, '0') + ':00';
-    const isActive = state.selectedDayId === `day_${slot.isoDate}` && state.selectedHourSlot === slot.hour;
-    const iconSvg = slot.iconType ? getWeatherSvg(slot.iconType, 'w-7 h-7') : '';
-    const windText = toFiniteNumber(slot.windMs) !== null ? ` • 💨 ${formatWind(slot.windMs)}` : '';
-    return `<button type="button" class="upcoming-hour${isActive ? ' is-active' : ''}" data-forecast-date="${slot.isoDate}" data-forecast-hour="${slot.hour}"${isActive ? ' aria-current="true"' : ''}
-      aria-label="${slot.label} ${time}, ${formatTemp(slot.tempC)}, осадки ${formatPrecip(slot.precipMm, slot.precipProb)}. Открыть суточный график">
-      <div class="upcoming-hour__head">
-        <span>${slot.label} ${time}</span>
-        ${iconSvg}
-      </div>
-      <strong class="upcoming-hour__temp">${formatTemp(slot.tempC)}</strong>
-      <span class="upcoming-hour__meta">${escapeHtml(formatPrecip(slot.precipMm, slot.precipProb))}${escapeHtml(windText)}</span>
-      ${slot.condition ? `<span class="truncate text-slate-300">${escapeHtml(slot.condition)}</span>` : ''}
-    </button>`;
-  }).join('') || '<span class="text-xs font-mono text-slate-400">На ближайшие 6 часов почасовых данных нет</span>';
-}
-
-function revealSelectedHour(focus = false) {
-  const chart = $('diurnalChartContainer');
-  const node = chart.querySelector(`[data-hour="${state.selectedHourSlot}"][tabindex]`);
-  if (!node) return;
-  const wrap = chart.closest('.chart-scroll-wrap');
-  const region = wrap.getBoundingClientRect();
-  const rect = node.getBoundingClientRect();
-  if (rect.left < region.left || rect.right > region.right) {
-    wrap.scrollTo({ left: wrap.scrollLeft + rect.left - region.left - (wrap.clientWidth - rect.width) / 2, behavior: 'instant' });
-  }
-  if (focus) {
-    node.focus({ preventScroll: true });
-    wrap.scrollIntoView({ block: 'center' });
-  }
-}
-
 function handleSelectHour(hour) {
   state.followCurrentHour = false;
   state.selectedHourSlot = hour;
   const days = getSelectedPeriodDays();
   const day = days.find((d) => d.id === state.selectedDayId) || days[0];
   if (!day || day.hasForecast === false) return;
-  updateSelectedHourBar(day);
-  renderDiurnalChart($('diurnalChartContainer'), day, getUiChartState(), handleSelectHour);
-  revealSelectedHour();
-}
-
-function renderDayInspector() {
-  const days = getSelectedPeriodDays();
-  if (!days.length) return;
-  let dayIndex = days.findIndex((d) => d.id === state.selectedDayId);
-  if (dayIndex === -1) {
-    dayIndex = 0;
-    state.selectedDayId = days[0].id;
-  }
-  const day = days[dayIndex];
-  $('inspectorDateBadge').textContent = `${day.dayShort}, ${day.dateStr} (${day.label || day.isoDate})`;
-  $('inspectorIndexCounter').textContent = `День ${dayIndex + 1} / ${days.length}`;
-  $('sec-hourly').toggleAttribute('data-no-forecast', day.hasForecast === false);
-  if (day.hasForecast === false) {
-    $('inspectorTitle').textContent = 'Нет прогноза';
-    $('inspectorRiskBadges').replaceChildren();
-    $('diurnalChartContainer').replaceChildren();
-    return;
-  }
-  const allDays = getAllDays();
-  const globalIdx = allDays.findIndex((d) => d.id === day.id);
-  const prevDays = globalIdx > 0 ? allDays.slice(Math.max(0, globalIdx - 4), globalIdx) : [];
-  const ops = computeFieldOpsMetrics(day, prevDays);
-
-  const zMeta = getZoneMeta(day);
-  const zBadge = $('inspectorZoneBadge');
-  zBadge.className = `zone-pill ${zMeta.cls}`;
-  zBadge.textContent = zMeta.label;
-
-  $('inspectorTitle').textContent = `${day.dayCond || '—'}${day.dayConditionIsDaily ? '' : ' днём'} • ${day.nightCond || '—'} ночью`;
-
-  // Risk Badges
-  const badges = [];
-  if (day.minC < 0) {
-    badges.push(`<span class="badge-mono text-cyan-300">❄️ Заморозок ${formatTempCompact(day.minC, day.minF)}</span>`);
-  }
-  if (ops.frostCrossZero) {
-    badges.push('<span class="badge-mono text-amber-300">⚠️ Переход 0°C</span>');
-  }
-  if (ops.roadRisk.level === 'high' || ops.roadRisk.level === 'severe') {
-    badges.push(`<span class="badge-mono text-rose-300">🛣️ ${escapeHtml(ops.roadRisk.labelRu)}</span>`);
-  }
-  if (day.inversion?.active) {
-    badges.push(`<span class="badge-mono text-purple-300">🌫️ Инверсия −${num(day.inversion.deltaC).toFixed(1)}°</span>`);
-  }
-  if (day.dataQuality?.soilEstimated && !day.isArchive && day.zone !== 'subseasonal') {
-    badges.push('<span class="badge-mono text-amber-300">≈ Почва: оценка</span>');
-  }
-  if (Math.abs(day.deltaP24hMm ?? 0) >= 6) {
-    badges.push(`<span class="badge-mono text-rose-300">📉 Скачок ΔP ${formatSignedInt(day.deltaP24hMm)}</span>`);
-  }
-  $('inspectorRiskBadges').innerHTML = badges.join('');
-
-  // Diurnal Chart & Honesty Notice
-  const honestyEl = $('diurnalHonestyNotice');
-  if (honestyEl) {
-    if (Number.isFinite(day.precipMm) && !day.hours?.some(h => Number.isFinite(h.precipMm))) {
-      const rangeNote = day.zone === 'subseasonal' ? 'Температура по ансамблю. ' : '';
-      honestyEl.textContent = `${rangeNote}${formatPrecip(day.precipMm)} за сутки. Распределение осадков по часам неизвестно.`;
-      honestyEl.classList.remove('hidden');
-    } else if (isClimatologyOnlyDay(day)) {
-      honestyEl.textContent = 'Ансамбли не покрывают эту дату: показана сезонная оценка, это не прогноз';
-      honestyEl.classList.remove('hidden');
-    } else if (day.zone === 'subseasonal') {
-      honestyEl.textContent = `17–35 дн. · ${temperatureRangeLabel(day)}`;
-      honestyEl.classList.remove('hidden');
-    } else {
-      honestyEl.classList.add('hidden');
-    }
-  }
-  updateSelectedHourBar(day);
-  renderDiurnalChart($('diurnalChartContainer'), day, getUiChartState(), handleSelectHour);
-  revealSelectedHour();
-
-  // Advisory banner (only shown when real meteorological hazards exist for this day)
-  const advisoryEl = $('inspectorFrostAdvisory');
-  const advisoryTextEl = $('inspectorAdvisoryText');
-  if (advisoryEl && advisoryTextEl) {
-    const hazards = [];
-    if (['moderate', 'high', 'severe'].includes(ops.roadRisk.level)) {
-      hazards.push(`Дорога: ${ops.roadRisk.labelRu}`);
-    }
-    if (ops.frostCrossZero) {
-      hazards.push('Переход температуры через 0°C');
-    }
-    if (day.inversion?.active) {
-      hazards.push(`Котловинная инверсия (−${num(day.inversion.deltaC).toFixed(1)}°C)`);
-    }
-    if (Math.abs(day.deltaP24hMm ?? 0) >= 6) {
-      hazards.push(`Резкий скачок давления (${formatSignedInt(day.deltaP24hMm)})`);
-    }
-
-    if (!hazards.length) {
-      advisoryEl.classList.add('hidden');
-      advisoryTextEl.textContent = '';
-    } else {
-      const severityCls =
-        ops.roadRisk.level === 'severe'
-          ? 'advisory-banner--severe'
-          : ops.roadRisk.level === 'high' || Math.abs(day.deltaP24hMm ?? 0) >= 8
-          ? 'advisory-banner--high'
-          : 'advisory-banner--moderate';
-      advisoryEl.className = `advisory-banner ${severityCls}`;
-      advisoryTextEl.textContent = `${hazards.join(' • ')} — учтите при планировании выезда и наружных работ.`;
-    }
-  }
-  const roadArea = `Абан • ${day.dateStr || day.isoDate} • по модели`;
-  if ($('opsSectionDateBadge')) {
-    $('opsSectionDateBadge').textContent = `${day.dayShort}, ${day.dateStr}`;
-  }
-
-  // Day Card
-  $('inspectorDayIcon').innerHTML = getWeatherSvg(day.iconType || 'partly-sunny', 'w-11 h-11');
-  $('inspectorDayTemp').textContent = formatTemp(day.maxC, day.maxF, state.unit === 'dual');
-  $('inspectorDayTempSub').textContent = formatTempSecondary(day.maxC, day.maxF);
-  $('inspectorDayCond').textContent = day.dayCond || '—';
-  $('inspectorAstroSummary').textContent = day.astronomy
-    ? `Восход ${day.astronomy.sunriseStr} • Закат ${day.astronomy.sunsetStr} • День ${day.astronomy.daylightHours} ч`
-    : 'Астрономия п. Абан';
-  $('inspectorDayPrecip').textContent = formatShiftPrecip(day.dayShiftPrecip);
-  $('inspectorDailyPrecip').textContent = formatPrecip(day.precipMm);
-
-  // Night Card (Explicitly Next-Night 20–08h!)
-  const nMinC = day.nextNightComplete === false ? null : day.nextNightMinC ?? day.minC;
-  const nMinF = day.nextNightComplete === false ? null : day.nextNightMinF ?? day.minF;
-  const nCond = day.nextNightCond || day.nightCond || '—';
-  const nWindMs = day.nextNightWindMs ?? day.windMs;
-  const nWindDir = day.nextNightWindDirShort || day.windDirShort;
-
-  $('inspectorNightIcon').innerHTML = getWeatherSvg(day.nextNightIconType || day.nightIconType || 'clear-night', 'w-11 h-11');
-  $('inspectorNightTemp').textContent = formatTemp(nMinC, nMinF, state.unit === 'dual');
-  $('inspectorNightTempSub').textContent = formatTempSecondary(nMinC, nMinF);
-  $('inspectorNightCond').textContent = nCond;
-  $('inspectorNightNote').textContent = day.nextNightComplete === false ? 'Нет полного прогноза на ночь 20:00–08:00' : `Ветер 20–08ч: ${formatWind(nWindMs)} ${nWindDir || ''} • Охл. до ${formatTempCompact(nMinC)}`;
-  $('inspectorNightPrecip').textContent = formatShiftPrecip(day.nextNightPrecip);
-
-  // Vector Wind Compass
-  // No direction for far-range trend days (ensembles give speed only): show «—», hide the arrow
-  const windDeg = toFiniteNumber(day.windDeg);
-  const hasWindDir = windDeg !== null;
-  $('inspectorWindDirCode').textContent = hasWindDir ? `${day.windDirShort || '—'} (${Math.round(windDeg)}°)` : '—';
-  const arrowEl = $('compassArrowGroup');
-  if (arrowEl) {
-    arrowEl.setAttribute('transform', `rotate(${hasWindDir ? windDeg : 0}, 70, 70)`);
-    arrowEl.setAttribute('opacity', hasWindDir ? '1' : '0');
-  }
-  $('inspectorWindSpeed').textContent = formatWind(day.windMs, day.windMph);
-  $('inspectorWindGusts').textContent = `Порывы до: ${formatWind(day.gustMs, day.gustMph)}`;
-  $('inspectorWindName').textContent = hasWindDir
-    ? `${day.windDirFull || '—'} поток`
-    : 'Направление: нет данных на этом горизонте';
-
-  // 4 Aban Field Operational Cards
-  $('opsRoadCard').className = `ops-card ops-card--${ops.roadRisk.level}`;
-  $('opsRoadLabel').textContent = ops.roadRisk.labelRu;
-  $('opsRoadDetail').textContent = ops.roadRisk.level === 'unknown'
-    ? ops.roadRisk.detailRu
-    : `${roadArea}. ${ops.roadRisk.detailRu}`;
-
-  $('opsDieselGrade').textContent = ops.diesel.cutoffC === null ? ops.diesel.grade : `${ops.diesel.grade} (ПТФ ${ops.diesel.cutoffC}°C)`;
-  $('opsDieselDetail').textContent = ops.diesel.noteRu;
-
-  // Ground card: an air-temperature heuristic must not pose as a measured freeze depth
-  const soilEst = Boolean(day.dataQuality?.soilEstimated);
-  $('opsGroundLabel').textContent = soilEst ? `≈ ${ops.ground.labelRu} — оценка` : ops.ground.labelRu;
-  $('opsGroundDetail').textContent = `${soilEst ? 'Нет данных модели почвы: ориентировочный расчёт по температуре воздуха. ' : ''}${ops.ground.detailRu} [0/6/18/54см: ${formatSoilCompact(day.soil0C, soilEst)} / ${formatSoilCompact(day.soil6C, soilEst)} / ${formatSoilCompact(day.soil18C, soilEst)} / ${formatSoilCompact(day.soil54C, soilEst)}]`;
-
-  const pPair = getPressurePair(day);
-  $('opsInversionLabel').textContent = day.inversion?.active
-    ? `Активна (−${num(day.inversion.deltaC).toFixed(1)}°C • низины ${formatTempCompact(day.inversion.valleyMinC)})`
-    : pPair.has
-    ? `Инверсия слабая • ${pPair.mmText}`
-    : 'Инверсия слабая';
-  $('opsInversionDetail').textContent = pPair.has
-    ? `${day.inversion?.noteRu || '—'} • Давл. ${pPair.mmText} (Δ24ч: ${formatSignedInt(day.deltaP24hMm)})`
-    : `${day.inversion?.noteRu || '—'} • Давление: нет данных на этом горизонте`;
+  drawHourlyWindow(day);
 }
 
 // ============================================================================
 // RENDERING: SECTION 4 (LAZY-RENDERED ANALYTICS TABS & FIELD MATRIX)
 // ============================================================================
 function renderAnalyticsTab(tabKey) {
-  const calendar = getSelectedPeriodDays();
+  const view = visiblePage();
+  const calendar = view.days;
   const days = calendar.filter(d => d.hasForecast !== false);
   if (!calendar.length) return;
 
   const uiState = getUiChartState();
-  const usePentad = usePentads(calendar);
+  const usePentad = view.group;
   const pentads = usePentad ? buildPentadSummary(calendar) : null;
   function drawChart(container, render) {
-    if (usePentad || days.length === calendar.length) {
+    const adjacent = i => i === 0 || Date.parse(calendar[i].isoDate) - Date.parse(calendar[i-1].isoDate) === 86400000;
+    if (usePentad || (days.length === calendar.length && calendar.every((_,i)=>adjacent(i)))) {
       render(container, usePentad ? pentads : days, uiState, selectDay);
       return;
     }
@@ -1630,7 +1059,12 @@ function renderAnalyticsTab(tabKey) {
     for (let i = 0; i < calendar.length;) {
       const start = i++;
       const missing = calendar[start].hasForecast === false;
-      while (i < calendar.length && (calendar[i].hasForecast === false) === missing) i++;
+      if (!adjacent(start)) {
+        const gap = document.createElement('p');
+        gap.textContent = 'Промежуточные даты отсутствуют';
+        container.append(gap);
+      }
+      while (i < calendar.length && adjacent(i) && (calendar[i].hasForecast === false) === missing) i++;
       const panel = document.createElement('div');
       container.append(panel);
       if (missing) {
@@ -1670,8 +1104,9 @@ function renderAnalyticsTab(tabKey) {
     const soilFreezeDays = days.filter((d) => Number.isFinite(d.soil0C) && d.soil0C <= 0.2);
     const dryDays = days.filter((d) => hasDryWindow(d));
     const opsByDay = new Map();
+    const period = getSelectedPeriodDays();
     calendar.forEach((day, i) => {
-      if (day.hasForecast !== false) opsByDay.set(day, computeFieldOpsMetrics(day, calendar.slice(Math.max(0, i - 3), i)));
+      if (day.hasForecast !== false) opsByDay.set(day, computeFieldOpsMetrics(day, previousDays(period, view.start + i)));
     });
     const iceDays = days.filter(d => ['moderate', 'high', 'severe'].includes(opsByDay.get(d).roadRisk.level));
     const unknownRoadDays = [...opsByDay.values()].filter(ops => ops.roadRisk.level === 'unknown').length;
@@ -1726,7 +1161,7 @@ function renderAnalyticsTab(tabKey) {
             <td><span class="text-amber-300 font-bold">${formatTemp(p.maxC)}</span> / <span class="text-cyan-300">${formatTemp(p.minC)}</span> <span class="text-slate-400">(${formatTempCompact(p.absMinC)}..${formatTempCompact(p.absMaxC)})</span></td>
             <td class="text-cyan-300">${formatPrecip(p.precipMm)} • ❄${formatSnowCm(p.snowDepthCm, p.dataQuality?.snowEstimated)}см</td>
             <td class="text-slate-200">${formatWind(p.windMs)} (пор. ${formatWind(p.gustMs)}) ${escapeHtml(p.windDirShort || '')}</td>
-            <td class="text-amber-300">${formatSoilCompact(p.soil0C, pSoilEst)} / ${formatSoilCompact(p.soil54C, pSoilEst)} • ${pPair.mmText}</td>
+            <td class="text-amber-300">${formatSoilCompact(p.soil0C, p.dataQuality?.soilEstimatedByDepth?.soil0C ?? pSoilEst)} / ${formatSoilCompact(p.soil54C, p.dataQuality?.soilEstimatedByDepth?.soil54C ?? pSoilEst)} • ${pPair.mmText}</td>
             <td class="${anom >= 0 ? 'text-amber-300' : 'text-cyan-300'}">${formatSignedC(anom)}</td>
           </tr>`;
         })
@@ -1735,7 +1170,7 @@ function renderAnalyticsTab(tabKey) {
       thead.innerHTML = `<tr>
         <th>Дата</th>
         <th>Условия / Зона</th>
-        <th>Max / Min (Окно)</th>
+        <th>Max / Min за сутки (среднее за ${TIME_WINDOWS[state.timeWindow].shortLabel})</th>
         <th>Осадки / Снег</th>
         <th>Ветер (пор.)</th>
         <th>Почва 0/54см • Давл.</th>
@@ -1745,7 +1180,7 @@ function renderAnalyticsTab(tabKey) {
       tbody.innerHTML = calendar
         .map((d) => {
           if (d.hasForecast === false) return `<tr data-day-id="${escapeHtml(d.id)}" tabindex="0"><td>${escapeHtml(d.dateStr)}</td><td colspan="6">Нет прогноза</td></tr>`;
-          const winStats = computeDayWindowStats(d, state.timeWindow);
+          const winStats = selectedWindow(d);
           const ops = opsByDay.get(d);
           const pPair = getPressurePair(d);
           const zMeta = getZoneMeta(d);
@@ -1771,7 +1206,7 @@ function renderAnalyticsTab(tabKey) {
             </td>
             <td class="text-cyan-300">${escapeHtml(formatPrecip(d.precipMm, d.precipDay))} • ❄${formatSnowCm(d.snowDepthCm, d.dataQuality?.snowEstimated, 0)}см</td>
             <td class="text-slate-200">${formatWind(d.windMs, d.windMph)} (пор. ${formatWind(d.gustMs, d.gustMph)}) ${escapeHtml(d.windDirShort || '')}</td>
-            <td class="text-amber-300">${formatSoilCompact(d.soil0C, d.dataQuality?.soilEstimated)} / ${formatSoilCompact(d.soil54C, d.dataQuality?.soilEstimated)} • ${pPair.mmText}</td>
+            <td class="text-amber-300">${formatSoilCompact(d.soil0C, d.dataQuality?.soilEstimatedByDepth?.soil0C ?? d.dataQuality?.soilEstimated)} / ${formatSoilCompact(d.soil54C, d.dataQuality?.soilEstimatedByDepth?.soil54C ?? d.dataQuality?.soilEstimated)} • ${pPair.mmText}</td>
             <td class="${riskCls}">${escapeHtml(ops.roadRisk.labelRu)}</td>
           </tr>`;
         })
@@ -1783,15 +1218,18 @@ function renderAnalyticsTab(tabKey) {
 }
 
 function renderAnalyticsAndTable() {
-  const days = getSelectedPeriodDays();
+  const view = visiblePage();
+  const days = view.days;
   if (!days.length) return;
 
   const firstDay = days[0];
   const lastDay = days[days.length - 1];
   const winCfg = TIME_WINDOWS[state.timeWindow] || TIME_WINDOWS.full;
-  const usePentad = usePentads(days);
+  const usePentad = view.group;
 
   $('analyticsPeriodBadge').textContent = `${firstDay.dateStr} – ${lastDay.dateStr} (${days.length} сут.${usePentad ? ' • 5-дневки' : ''} • ${winCfg.shortLabel})`;
+  $('toggleModelLinesBtn')?.setAttribute('aria-pressed', String(state.showModelLines));
+  $('toggleClimatologyBtn')?.setAttribute('aria-pressed', String(state.showClimatology));
   $('toggleModelLinesBtn')?.classList.toggle('is-active', state.showModelLines);
   $('toggleModelLinesBtn')?.setAttribute('aria-pressed', String(state.showModelLines));
   $('toggleClimatologyBtn')?.classList.toggle('is-active', state.showClimatology);
@@ -1809,7 +1247,8 @@ function renderAnalyticsAndTable() {
 function renderChartSelectionSummary() {
   const el = $('activeChartSummaryText');
   if (!el) return;
-  const days = getSelectedPeriodDays();
+  const view = visiblePage();
+  const days = view.days;
   const day = days.find((d) => d.id === state.selectedDayId);
   if (!day) {
     el.textContent = 'Выберите узел графика для синхронизации с инспектором';
@@ -1820,7 +1259,7 @@ function renderChartSelectionSummary() {
     el.textContent = `${day.dateStr} • Нет прогноза`;
     return;
   }
-  const usePentad = usePentads(days);
+  const usePentad = view.group;
   const pentad = usePentad ? buildPentadSummary(days).find((p) => p.dayIds.includes(day.id)) : null;
   const item = pentad || day;
   const head = pentad ? `${pentad.label} (${pentad.dayCount} дн., средние)` : `${day.dayShort}, ${day.dateStr}`;
@@ -1851,7 +1290,7 @@ function renderChartSelectionSummary() {
   } else if (state.activeTab === 'ops') {
     const est = Boolean(dq.soilEstimated);
     body = [
-      `почва 0/6/18/54 см: ${formatSoilCompact(item.soil0C, est)} / ${formatSoilCompact(item.soil6C, est)} / ${formatSoilCompact(item.soil18C, est)} / ${formatSoilCompact(item.soil54C, est)}${est ? ' (оценка)' : ''}`,
+      `почва 0/6/18/54 см: ${formatSoilCompact(item.soil0C, dq?.soilEstimatedByDepth?.soil0C ?? est)} / ${formatSoilCompact(item.soil6C, dq?.soilEstimatedByDepth?.soil6C ?? est)} / ${formatSoilCompact(item.soil18C, dq?.soilEstimatedByDepth?.soil18C ?? est)} / ${formatSoilCompact(item.soil54C, dq?.soilEstimatedByDepth?.soil54C ?? est)}${est ? ' (оценка)' : ''}`,
       `точка росы ${approxMark(dq.humidityEstimated)}${formatTempCompact(item.dewPointC)}`,
     ].join(' • ');
   } else {
@@ -1948,6 +1387,8 @@ function renderSettingsModal() {
     }
   }
 
+  $('modalPressStation').setAttribute('aria-pressed', String(state.pressureMode === 'station'));
+  $('modalPressMsl').setAttribute('aria-pressed', String(state.pressureMode === 'msl'));
   // Pressure reference buttons in modal
   $('modalPressStation').className =
     state.pressureMode === 'station' ? 'btn-action btn-action--solid font-mono' : 'btn-action font-mono';
@@ -2013,10 +1454,13 @@ function renderSettingsModal() {
 
 function renderCacheStats() {
   const stats = getCacheStats();
+  $('btnSaveCache').disabled = state.dataset?.sourceType === 'reference_wn3' || state.dataset?.isPartial === true;
+  $('btnExportJson').disabled = !state.dataset?.days?.some(day => day.hasForecast !== false);
+  $('btnClearCache').disabled = !stats.totalBytes;
   $('modalCacheSizeBadge').textContent = `Кэш: ${stats.totalKb} КБ (архивов: ${stats.archiveSlicesCount}/5)`;
   $('modalCacheMetaInfo').textContent = stats.hasCache
-    ? `Слепок: ${stats.savedAtLabel || '—'} • ${stats.sourceLabel || '—'} • ${stats.daysCount} сут. (${stats.kb} КБ)`
-    : 'Кэш прогноза пуст. Нажмите «В память» после загрузки онлайн-данных.';
+    ? `Снимок от ${stats.savedAtLabel || '—'} • ${stats.sourceLabel || '—'} • ${stats.daysCount} сут. (${stats.kb} КБ)`
+    : 'Кэш прогноза пуст. Прогноз сохраняется автоматически после полной загрузки.';
 }
 
 let settingsModalOpener = null;
@@ -2026,7 +1470,7 @@ function isSettingsModalOpen() {
 }
 
 /** Everything that sits behind the settings dialog. */
-const MODAL_BACKGROUND_SELECTOR = '.app-header, .app-main, .mobile-thumb-bar';
+const MODAL_BACKGROUND_SELECTOR = '.skip-link, .app-header, .app-main, .mobile-thumb-bar';
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -2124,8 +1568,47 @@ function closeSettingsModal() {
 // ============================================================================
 function selectDay(dayId) {
   if (!dayId) return;
+  const days = getSelectedPeriodDays();
+  const page = visiblePage(days);
+  const selected = days.find(d => d.id === dayId);
+  if (!selected) return;
   state.selectedDayId = dayId;
-  updateAllViews();
+  if (!page.days.includes(selected)) {
+    updateAllViews();
+    $('forecastStripContainer').scrollLeft = 0;
+    return;
+  }
+  if (page.group) renderForecastStrip();
+  else {
+    for (const card of $('forecastStripContainer').querySelectorAll('[data-day-id]')) {
+      const active = card.dataset.dayId === dayId;
+      card.classList.toggle('day-card-active', active);
+      if (active) card.setAttribute('aria-current', 'date');
+      else card.removeAttribute('aria-current');
+    }
+  }
+  const selectedCard = $('forecastStripContainer').querySelector('.day-card-active');
+  if (selectedCard) {
+    const strip = $('forecastStripContainer');
+    const area = strip.getBoundingClientRect();
+    const card = selectedCard.getBoundingClientRect();
+    if (card.left < area.left || card.right > area.right) {
+      strip.scrollLeft += card.left - area.left - (area.width - card.width) / 2;
+    }
+  }
+  $('pageDate').value = selected.isoDate;
+  for (const node of $('confidenceTimelineTrack').querySelectorAll('[data-timeline-iso]')) {
+    node.classList.toggle('is-selected', node.dataset.timelineIso === selected.isoDate);
+  }
+  revealTimelineSelection();
+  $('windowDaylightSpanHint').textContent = selected.astronomy
+    ? selected.astronomy.sunriseStr + '–' + selected.astronomy.sunsetStr : '—';
+  const windowStats = selectedWindow(selected);
+  $('windowHoursCount').textContent = windowStats.temperatureHours + '/' + windowStats.expectedHours + ' ч с температурой';
+  markAllAnalyticsTabsDirty();
+  renderUpcomingHours();
+  renderDayInspector();
+  renderAnalyticsAndTable();
 }
 
 function navigateDay(delta) {
@@ -2133,8 +1616,7 @@ function navigateDay(delta) {
   if (!days.length) return;
   const idx = days.findIndex((d) => d.id === state.selectedDayId);
   const nextIdx = (idx + delta + days.length) % days.length;
-  state.selectedDayId = days[nextIdx].id;
-  updateAllViews();
+  selectDay(days[nextIdx].id);
 }
 
 function setUnitSystem(unit) {
@@ -2150,6 +1632,7 @@ function setPressureMode(mode) {
 }
 
 function setTimeOfDayWindow(winKey) {
+  if (state.timeWindow === 'night' && state.followCurrentHour) state.selectedHourSlot = state.clock.hour;
   state.timeWindow = winKey;
   savePrefs({ timeWindow: winKey });
   updateAllViews();
@@ -2188,9 +1671,9 @@ function selectDayKeepingFocus(dayId, containerId) {
 }
 
 function buildTelegramSummaryText() {
-  const ds = state.dataset || REFERENCE_DATASET;
+  const ds = state.dataset;
   const cur = ds.current || {};
-  const hasCurrent = hasCurrentWeather(cur);
+  const hasCurrent = ds.sourceType !== 'reference_wn3' && hasCurrentWeather(cur);
   const wind = value => {
     const speed = toFiniteNumber(value);
     return speed === null ? '—' : `${speed.toFixed(1)} м/с`;
@@ -2201,15 +1684,22 @@ function buildTelegramSummaryText() {
   const pPair = getPressurePair(cur);
   const winCfg = TIME_WINDOWS[state.timeWindow] || TIME_WINDOWS.full;
 
+  const reading = Date.parse(cur.estimateAtIso || ds.receivedAtIso);
+  const stamp = Number.isFinite(reading) ? getAbanNowParts(reading) : null;
+  const currentLabel = state.snapshotOrigin !== 'live' || stamp?.isoDate !== state.clock.isoDate ||
+    stamp?.hour !== state.clock.hour ? 'На момент снимка' : cur.origin === 'hourly' ? 'Прогноз на этот час' : 'Сейчас';
+  const isNight = state.timeWindow === 'night';
   const lines = [
     `🌦️ *п. Абан • ВМО ${ABAN_COORDS.wmoId}* (${ABAN_COORDS.lat}°N, ${ABAN_COORDS.lon}°E, 246 м)`,
     `📡 Источник: ${ds.sourceLabel || 'Снимок прогноза'} | ${snapshotTimeText(ds)}`,
     ds.mos?.summaryRu ? `🎯 ${ds.mos.summaryRu}` : null,
-    hasCurrent ? `🌡️ Сейчас: *${formatSignedC(cur.tempC)}* (ощущ. ${formatSignedC(cur.feelsC)}, Tw ${formatSignedC(cur.wetBulbC)}), ${cur.condRu || '—'}` : 'Нет данных о текущей погоде',
+    hasCurrent ? `🌡️ ${currentLabel}: *${formatSignedC(cur.tempC)}* (ощущ. ${formatSignedC(cur.feelsC)}, Tw ${formatSignedC(cur.wetBulbC)}), ${cur.condRu || '—'}` : 'Нет данных о текущей погоде',
     hasCurrent ? `💨 Ветер: ${wind(cur.windMs)} (пор. ${wind(cur.gustMs)}) ${cur.windDirShort || ''} | 🧭 Давл. (${pPair.label}): ${pPair.mmText} (Δ24ч ${formatSignedInt(cur.deltaP24hMm)})` : null,
     hasCurrent ? `🌱 Почва 0/6/18/54см${cur.soilEstimated ? ' (≈ оценка)' : ''}: ${formatSignedC(cur.soil0C)} / ${formatSignedC(cur.soil6C)} / ${formatSignedC(cur.soil18C)} / ${formatSignedC(cur.soil54C)} | ❄️ Снег: ${formatSnowCm(cur.snowDepthCm, cur.snowEstimated)} см${cur.snowEstimated ? ' (сезонная оценка)' : ''}` : null,
     `📅 Период (${firstDay.dateStr}–${lastDay.dateStr}, ${periodDays.length} сут., ${winCfg.shortLabel}):`,
     ...periodDays.slice(0, 10).map((d) => d.hasForecast === false ? `• ${d.dayShort} ${d.dateStr}: Нет прогноза` :
+      isNight ? '• ' + d.dateStr + ' → утро следующего дня · ' + formatSignedC(d.nextNightStats?.maxC) + ' / ' +
+        formatSignedC(d.nextNightStats?.minC) + ' | ' + formatPrecip(d.nextNightPrecipMm) + ' | ' + wind(d.nextNightStats?.avgWindMs) :
       `• ${d.dayShort} ${d.dateStr}: ${formatSignedC(d.maxC)} / ${formatSignedC(d.minC)} | ${formatPrecip(d.precipMm)} | ${wind(d.windMs)} ${d.windDirShort || ''}`
     ),
   ].filter(Boolean);
@@ -2285,6 +1775,7 @@ function buildWindyIframeUrl(overlay = 'rain') {
 }
 
 function mountWindyRadar(overlay = state.radarOverlay) {
+  if (state.sourceMode === 'offline_cache') return showToast('Для радара выберите сетевой источник');
   state.radarOverlay = overlay;
   state.radarLoaded = true;
   const mountPoint = $('radarMountPoint');
@@ -2380,6 +1871,9 @@ function setupSectionScrollSpy() {
 // ============================================================================
 function updateAllViews() {
   ensureSelectionConsistency();
+  if (state.timeWindow === 'night' && state.selectedHourSlot >= 8 && state.selectedHourSlot < 20) {
+    state.selectedHourSlot = 20;
+  }
   markAllAnalyticsTabsDirty();
   renderHeader();
   renderCurrentConditions();
@@ -2394,6 +1888,27 @@ function updateAllViews() {
 }
 
 function bindEventListeners() {
+  $('openCacheFromEmpty').addEventListener('click', () => openSettingsModal('cache'));
+  $('retryFromEmpty').addEventListener('click', () => {
+    $('refreshDataBtn').focus();
+    if (state.sourceMode === 'offline_cache') setDataSourceMode('hybrid');
+    else refreshWeatherData(true);
+  });
+  $('pageBack').addEventListener('click', () => showPage(-1));
+  $('pageForward').addEventListener('click', () => showPage(1));
+  $('pageDate').addEventListener('change', event => {
+    const date = event.currentTarget.value;
+    if (getSelectedPeriodDays().some(d => d.isoDate === date)) selectDay('day_' + date);
+    else {
+      showToast('Для этой даты нет данных в выбранном периоде');
+      renderForecastStrip();
+    }
+  });
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(entries => {
+      document.documentElement.style.setProperty('--header-height', entries[0].target.offsetHeight + 'px');
+    }).observe(document.querySelector('header'));
+  }
   $('upcomingHours').addEventListener('click', event => {
     const button = event.target.closest('[data-forecast-date]');
     if (!button) return;
@@ -2485,7 +2000,7 @@ function bindEventListeners() {
     if (state.isLoading) {
       state.lastRefreshError = { atMs: state.lastAttemptMs, message: 'Нет подключения к сети' };
     }
-    const fallback = fallbackSnapshot(state.dataset, state.snapshotOrigin, loadDatasetCache());
+    const fallback = fallbackSnapshot(state.dataset, state.snapshotOrigin, state.storageWarning ? null : loadDatasetCache());
     state.dataset = fallback.dataset;
     state.snapshotOrigin = fallback.origin;
     setLoadingState(false);
@@ -2529,12 +2044,14 @@ function bindEventListeners() {
   $('btnSaveApiKey')?.addEventListener('click', () => {
     const val = ($('googleApiKeyInput')?.value || '').trim();
     state.apiKey = setApiKey(val);
-    showToast(val ? 'Ключ Google Weather API сохранен' : 'Ключ удален');
+    showToast(getApiKey() !== val ? 'Не удалось сохранить изменение ключа' :
+      val ? 'Ключ Google Weather API сохранён' : 'Ключ удалён');
     renderSettingsModal();
     refreshWeatherData(true);
   });
 
   $('btnTestApiKey')?.addEventListener('click', async () => {
+    if (state.sourceMode === 'offline_cache') return showToast('Для проверки ключа выберите сетевой источник');
     const val = ($('googleApiKeyInput')?.value || '').trim();
     const resEl = $('apiKeyTestResult');
     if (resEl) {
@@ -2552,13 +2069,22 @@ function bindEventListeners() {
     }
   });
 
+  $('btnImportJson').addEventListener('click', () => $('inputImportJson').click());
   $('btnSaveCache')?.addEventListener('click', () => {
+    if (state.dataset.sourceType === 'reference_wn3' || state.dataset.isPartial) {
+      return showToast('Дождитесь полного прогноза для сохранения');
+    }
     const res = saveDatasetCache(state.dataset);
+    if (res.ok) {
+      state.storageWarning = null;
+      renderHeader();
+    }
     renderSettingsModal();
     showToast(res.ok ? `Сохранено в кэш (${res.kb} КБ)` : `Ошибка сохранения кэша: ${res.error}`);
   });
 
   $('btnExportJson')?.addEventListener('click', () => {
+    if (!state.dataset?.days?.some(day => day.hasForecast !== false)) return showToast('Пока нет данных для экспорта');
     try {
       const res = exportDatasetJson(state.dataset);
       showToast(`Экспортирован ${res.filename}`);
@@ -2583,7 +2109,7 @@ function bindEventListeners() {
       const previous = { ...state };
       try {
         Object.assign(state, {
-          dataset: imported, snapshotOrigin: 'file', lastRefreshError: null, activePreset: 'custom',
+          dataset: imported, snapshotOrigin: 'file', lastRefreshError: null, storageWarning: null, activePreset: 'custom',
           startIso: imported.days[0].isoDate, endIso: imported.days[imported.days.length - 1].isoDate,
         });
         updateAllViews();
@@ -2604,6 +2130,8 @@ function bindEventListeners() {
 
   $('btnClearCache')?.addEventListener('click', () => {
     clearDatasetCache({ includeArchive: true, includeMos: true });
+    if (state.dataset?.sourceType !== 'reference_wn3') state.storageWarning = { savedAt: null, cleared: true };
+    renderHeader();
     renderSettingsModal();
     showToast('Локальный кэш и архивные срезы очищены');
   });
@@ -2735,7 +2263,8 @@ function bindEventListeners() {
       }
       scrollSpyLockUntil = Date.now() + 750;
       setActiveNavSection(targetId);
-      $(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      $(targetId)?.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth', block: 'start' });
     });
   });
   setupSectionScrollSpy();
@@ -2750,7 +2279,16 @@ function showPwaUpdateBanner(worker) {
 }
 
 function registerServiceWorker() {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  const status = $('shellStatus');
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    status.textContent = 'Автономный запуск в этом браузере недоступен.';
+    return;
+  }
+  const identify = () => navigator.serviceWorker.controller?.postMessage({ type: 'SHELL_INFO' });
+  navigator.serviceWorker.addEventListener('message', event => {
+    if (event.source !== navigator.serviceWorker.controller || event.data?.type !== 'SHELL_INFO') return;
+    status.textContent = 'Версия оболочки ' + event.data.release + ' · проверено файлов: ' + event.data.count;
+  });
   let reloading = false;
   // On the very first visit the fresh worker calls clients.claim(), which also fires
   // `controllerchange`. Reloading then would restart the page (and its data fetch) for nothing,
@@ -2760,6 +2298,7 @@ function registerServiceWorker() {
     navigator.serviceWorker.addEventListener?.('controllerchange', () => {
       if (!hasController) {
         hasController = true;
+        identify();
         return;
       }
       if (reloading) return;
@@ -2771,6 +2310,7 @@ function registerServiceWorker() {
 
     navigator.serviceWorker.register('./sw.js', { scope: './' })
       .then((reg) => {
+        identify();
         if (reg?.waiting) {
           showPwaUpdateBanner(reg.waiting);
         }
@@ -2784,8 +2324,10 @@ function registerServiceWorker() {
           });
         });
       })
-      .catch(() => {});
-  } catch (_) {}
+      .catch(() => { status.textContent = 'Не удалось установить офлайн-версию. Проверьте подключение.'; });
+  } catch (_) {
+    status.textContent = 'Автономный запуск недоступен.';
+  }
 }
 
 function initApp() {
@@ -2796,7 +2338,7 @@ function initApp() {
     state.dataset = cached;
     state.snapshotOrigin = 'disk';
   } else {
-    state.dataset = buildDynamicReferenceDataset();
+    state.dataset = emptyForecast(getAbanNowParts().isoDate);
     state.snapshotOrigin = 'reference';
   }
 

@@ -112,6 +112,78 @@ async function verifySelected(page, label, max) {
 }
 
 const scenarios = {
+  async 'no hourly values from a daily temperature range and empty long-range ensemble is diagnosed'(page) {
+    const cache = JSON.parse(await stored(page)).dataset;
+    assert.equal(cache.current.hasMeasurements, false);
+    assert.equal(cache.channels.ensemble35.status, 'error');
+    assert.equal(await page.locator('#currentSummaryBody').isVisible(), false);
+    assert.match(await page.locator('#currentEmpty').textContent(), /суточный/);
+    assert.equal(await page.locator('#controlNext3hTemp').textContent(), '—');
+    assert.equal(await page.locator('#upcomingHours button').count(), 0);
+    await page.locator('#presetBtn-35d').click();
+    assert.match(await page.locator('#coverageNotice').textContent(), /35/);
+  },
+  async 'imported calibration cannot affect a new network forecast'(page) {
+    await importJson(page, {version:4, receivedAtIso:'2025-01-01T00:00:00Z',
+      mos:{bestModelId:'ecmwf_ifs025',models:{ecmwf_ifs025:{samples:48,dayBiasC:4,nightBiasC:0,maeC:4,weightMultiplier:1}}},
+      days:[{isoDate:today,maxC:4,minC:-1}]});
+    await status(page,'СНИМОК');
+    await page.locator('#refreshDataBtn').click();
+    await verifySelected(page,'АНСАМБЛЬ',7);
+    assert.equal(JSON.parse(await stored(page)).dataset.mos.bestModelId,null);
+  },
+  async 'an archive-only response leaves the last forecast on screen and disk'(page) {
+    const original=await stored(page);
+    await page.evaluate(()=>{window.providers.daily={
+      time:['2026-11-21'],temperature_2m_max_ecmwf_ifs025:[1],temperature_2m_min_ecmwf_ifs025:[-2]
+    }});
+    await page.locator('#refreshDataBtn').click();
+    await verifySelected(page,'КЭШ',7);
+    assert.equal(await stored(page),original);
+    assert.match(await page.locator('#refreshErrorText').textContent(),/Нет прогноза/);
+  },
+  async 'network refresh warns when the newest forecast is memory-only'(page) {
+    await page.evaluate(key=>{
+      const original=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(k,v){
+        if (k===key) throw new DOMException('Simulated quota','QuotaExceededError');
+        return original.call(this,k,v);
+      };
+      window.providers.max=18;
+    }, cacheKey);
+    await page.locator('#refreshDataBtn').click();
+    await status(page,'ИЗ ПАМЯТИ');
+    assert.equal(await page.locator('#todayMaxBadge').textContent(),'+18.0°C');
+    assert.equal(await page.locator('#storageWarning').isVisible(),true);
+    assert.match(await page.locator('#storageWarning').textContent(),/только в памяти.*22\.11\.2026/);
+    assert.equal(JSON.parse(await stored(page)).dataset.days[0].maxC,7);
+    await page.evaluate(()=>{sessionStorage.providersDown='1'});
+    await page.reload();
+    await verifySelected(page,'КЭШ',7);
+  },
+  async 'private browsing with inaccessible storage makes no persistence promise'(page) {
+    await page.addInitScript(()=>{
+      Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Restricted','SecurityError')}});
+    });
+    await page.reload();
+    await status(page,'ИЗ ПАМЯТИ');
+    assert.match(await page.locator('#storageWarning').textContent(),/Офлайн-копии нет/);
+    assert.equal(await page.locator('#todayMaxBadge').textContent(),'+7.0°C');
+  },
+  async 'cold start makes the missing-data state actionable and never shows a live observation'(page) {
+    await page.evaluate(()=>{localStorage.clear();sessionStorage.providersDown='1'});
+    await page.reload();
+    await status(page,'ЭТАЛОН');
+    assert.equal(await page.locator('#currentSummaryBody').isVisible(),false);
+    assert.equal(await page.locator('#seasonalExample').isVisible(),true);
+    assert.doesNotMatch(await page.locator('#currentEmpty').textContent(),/Загружаем/);
+    await page.locator('#openCacheFromEmpty').click();
+    assert.equal(await page.locator('#modalTabPanel-cache').isVisible(),true);
+    await page.keyboard.press('Escape');
+    await page.evaluate(()=>{delete sessionStorage.providersDown});
+    await page.locator('#retryFromEmpty').click();
+    await verifySelected(page,'АНСАМБЛЬ',7);
+  },
   async 'partial weather fields, zero air quality, keyboard controls and the seasonal label'(page) {
     const text = id => page.locator('#' + id).textContent();
     await page.evaluate(iso => Object.assign(window.providers, {

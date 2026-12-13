@@ -1,3 +1,4 @@
+import { withManifest } from '../../tools/shell.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -12,7 +13,8 @@ catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
 test('service worker activation preserves neighbouring installations and serves its own offline shell', {
   skip: !chromium && 'Playwright is not installed', timeout: 30000,
 }, async t => {
-  const worker = await readFile(new URL('../../sw.js', import.meta.url));
+  const template = await readFile(new URL('../../sw.js', import.meta.url), 'utf8');
+  const worker = withManifest(template, new Map([['index.html', '<title>Абан офлайн</title>']]));
   // A loopback origin gives Chromium real service-worker and CacheStorage behaviour.
   // The shell fixture is intentionally inert so it makes no external provider requests.
   const server = createServer((req, res) => {

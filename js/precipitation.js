@@ -1,4 +1,4 @@
-import { ABAN_COORDS } from './config.js';
+import { ABAN_COORDS } from './station.js';
 
 const HOUR = 3_600_000;
 const LOCAL_OFFSET = ABAN_COORDS.utcOffsetHours * HOUR;

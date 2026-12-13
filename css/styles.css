@@ -2158,3 +2158,158 @@ code {
   .modal-dialog .btn-action { min-width: 0; white-space: normal; }
   .hero-telemetry-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
 }
+
+/* Readable labels and numbers at native zoom. Keep the clock visible at phone widths. */
+[hidden] { display: none !important; }
+.sr-only, .skip-link:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.skip-link:focus { position: fixed; top: 8px; left: 10px; z-index: 80; padding: 12px; background: #10243a; color: white; }
+:where(button, a, input, [tabindex], summary):focus-visible {
+  outline: 3px solid #91e6ff;
+  outline-offset: -3px;
+}
+body {
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Segoe UI", system-ui, sans-serif;
+  --text-muted: #abc0d5;
+  font-variant-numeric: tabular-nums;
+  background: radial-gradient(ellipse 100% 650px at 15% 0%, #112f50, transparent), #081321;
+}
+.app-header { background: #08131ff5; }
+.header-brand__title { font-size: 1.25rem; font-weight: 700; letter-spacing: -.035em; }
+.brand-weather { color: #7addf8; }
+.header-brand__meta, .metric-box__head, .metric-box__sub, .astro-aqi-box, .badge-mono,
+.upcoming-hour__meta, .day-card .text-\[10px\], .section-nav-btn { font-size: .79rem; }
+.section-nav-btn { display: inline-flex; align-items: center; gap: .45rem; }
+.nav-icon { flex: none; }
+.mobile-nav-btn { gap: 4px; min-height: 46px; font-size: .72rem; }
+.header-actions .btn-action { min-width: 42px; }
+.header-brand__meta #syncTimestampText { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#refreshErrorText, #storageWarning { max-width: 100%; overflow-wrap: anywhere; }
+.channels-alert-btn { padding: .23rem .55rem; white-space: nowrap; }
+.panel-title { font-size: 1.05rem; font-weight: 650; text-transform: none; letter-spacing: -.015em; flex-wrap: wrap; }
+.glass-panel { background: #101f32; border-color: #24374d; box-shadow: 0 10px 30px #020a141c; }
+.now-panel { background: radial-gradient(ellipse 57% 80% at 6% 15%, #19547899, transparent), linear-gradient(116deg, #12314e, #102137 76%); }
+.now-panel .hero-icon-box { background: transparent; border: 0; }
+.now-panel .hero-icon-box svg { width: 100%; height: 100%; filter: drop-shadow(0 6px 12px #03152848); }
+.hero-temp-val { font-family: var(--font-sans); font-size: clamp(2.5rem, 4.2vw, 3.75rem); font-weight: 620; letter-spacing: -.045em; }
+#currentCondText { font-size: 1.04rem; font-weight: 600; }
+.hero-temp-block { gap: .7rem; min-width: 0; }
+.metric-box { background: #07192e7d; border-color: #8dc9ff21; }
+.metric-box__val { font-size: 1.06rem; }
+.metric-box__head, .hero-substrip, .panel-head, #controlDetails, #controlTrend { flex-wrap: wrap; }
+.hero-current-body > *, .hero-grid > *, .panel-head > *, #controlDetails > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.shift-panel .panel-head, .now-panel .panel-head, .hero-substrip { border-color: #a7d3ff26; }
+.shift-panel .sub-card, .astro-aqi-box, .soil-chip, .upcoming-hour { background-color: #0a192a; border-color: #273e56; }
+#controlCondDesc, .hour-condition { white-space: normal; overflow-wrap: anywhere; }
+#controlDetails .hero-icon-box:empty { display: none; }
+#controlNext3hTemp { font-size: 1.45rem; line-height: 1.2; }
+.hour-trend { width: 100%; margin-block: auto; }
+.hour-trend svg { font-size: 12px; width: 100%; display: block; max-height: 104px; }
+.empty-current { padding: 1.25rem 0; color: #cedeee; font-size: 1rem; }
+#sec-upcoming { min-width: 0; }
+.upcoming-hour { min-width: 0; font-size: .84rem; padding: .7rem .8rem; }
+.upcoming-hour__temp { font-size: 1.35rem; font-weight: 680; }
+.upcoming-hour__head { width: 100%; }
+.upcoming-hour__meta { color: #b7d1e6; }
+.hour-condition { font-size: .76rem; }
+.upcoming-hours > span:only-child { grid-column: 1 / -1; }
+#pentadToggleWrap { flex-shrink: 0; }
+#pentadToggleLabel { font-size: .8rem; }
+.controls-bar__presets { flex-wrap: wrap; }
+.controls-bar__presets .touch-scroll-row { flex-basis: 180px; }
+.panel-head .badge-mono { white-space: normal; overflow-wrap: anywhere; }
+.section-anchor { scroll-margin-top: calc(var(--header-height, 118px) + 12px); }
+@media (min-width: 1024px) and (max-width: 1200px) {
+  .hero-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .hero-current-body { grid-template-columns: 1fr; }
+}
+@media (min-width: 640px) and (max-width: 899px) {
+  .upcoming-hours { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .hero-current-body { grid-template-columns: 1fr; }
+}
+@media (max-width: 860px) {
+  .header-brand__meta > span:not(#syncTimestampText), .header-brand__title-row .mos-pill,
+  #btnPressureToggle, .header-brand__icon { display: none; }
+  .header-brand, .header-brand > .min-w-0 { display: contents; }
+  .app-header__inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+  .header-brand__meta, #refreshErrorText, #storageWarning { grid-column: 1 / -1; }
+  .header-actions { grid-column: 2; grid-row: 1; gap: 5px; }
+  .header-actions .btn-action { padding: 0 .5rem; min-width: 39px; }
+  .header-brand__title-row { flex-wrap: wrap; }
+  .header-brand__title { font-size: 1.12rem; }
+  .header-brand__meta { justify-content: space-between; font-size: .75rem; }
+  .header-brand__meta #syncTimestampText { flex: 1; line-clamp: unset; -webkit-line-clamp: unset; }
+  .header-actions .segmented-group { display: none; }
+  .section-nav-btn { padding-inline: .45rem; }
+}
+@media (max-width: 639.98px) {
+  .app-main { gap: .85rem; padding: .8rem .7rem 1.5rem; }
+  .now-panel { order: -3; }
+  #sec-upcoming { order: -2; }
+  .shift-panel { order: -1; }
+  .hero-current-body { margin-top: .8rem; gap: .8rem; }
+  .hero-temp-val { font-size: 2.9rem; }
+  .metric-box { padding: .57rem .6rem; }
+  .hero-substrip { gap: .55rem; }
+  .metric-box__head, .metric-box__sub, .astro-aqi-box { font-size: .75rem; }
+  .hero-telemetry-grid { gap: .45rem; }
+  .hero-substrip .soil-chip__val { font-size: .87rem; }
+  .upcoming-hour { flex-basis: 150px; }
+  .mobile-thumb-bar { background: #081420fa; }
+  .panel-title { font-size: 1rem; }
+  .panel-pad { padding: .92rem; }
+  #sec-upcoming .panel-head .badge-mono { display: none; }
+  .preset-btn, .filter-chip, .tab-btn, .toggle-chip, .mobile-nav-btn { min-height: 44px; }
+  .tab-btn { font-size: .82rem; }
+  .modal-tab-bar { flex-wrap: wrap; }
+}
+@media (max-width: 370px) {
+  .brand-weather { display: none; }
+  .header-actions .btn-action { min-width: 35px; }
+  .header-brand__title-row { gap: .2rem; }
+  .header-brand__title { font-size: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+#sec-upcoming { grid-column: 1 / -1; }
+.astro-aqi-box > div > span:first-child { flex-shrink: 0; }
+.astro-aqi-box > div > span:last-child { text-align: right; }
+.page-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; font-size: .85rem; color: #b9d2ef; }
+.page-controls label { display: flex; gap: .6rem; align-items: center; }
+#pageDate { width: auto; max-width: 100%; }
+#forecastStripContainer .day-card:not(.day-card-active) .text-sky-300 { color: #e2e8f0; }
+#forecastStripContainer .day-card-active .text-xs.font-extrabold { color: #7edbff; }
+.modal-dialog > .panel-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.modal-tab-bar .tab-btn { flex: 1; white-space: normal; padding-inline: .5rem; }
+#currentPrecipPhaseTag { font-size: .7rem !important; }
+.pressure-pair { display: flex; flex-wrap: wrap; gap: 0 .5rem; align-items: baseline; }
+.pressure-pair > span { white-space: nowrap; }
+@media (max-width: 480px) {
+  .modal-dialog #modalTabPanel-general .grid-cols-3 { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .modal-dialog .btn-action { padding-inline: .3rem; }
+}
+
+#btnCloseSettings { min-height: 44px; min-width: 44px; }
+#sec-charts .tab-btn, .header-actions .btn-action, .btn-action { min-height: 42px; }
+.chart-scroll-wrap g[role=button]:focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; }
+#sec-upcoming .upcoming-hour:focus-visible { outline-offset: -3px; }
+#currentPressureDisplay, #currentWindDisplay, #currentHumidityDisplay, #currentTempDisplay,
+#controlNext3hTemp, .upcoming-hour__temp { font-variant-numeric: tabular-nums; }
+#sec-now .metric-box__val, #sec-now .hero-temp-val, #sec-now .upcoming-hour__temp { font-weight: 650; }
+@media (max-width: 480px) {
+  .modal-dialog #btnCloseSettings { min-width: 42px; }
+  #sec-now .hero-icon-box { flex-shrink: 1; min-width: 2rem; }
+}
+
+.waiting-for-data .now-panel { grid-column: 1 / -1; }
+.waiting-for-data .empty-current { padding: 0; margin-block: .9rem; }
+#seasonalExample { margin-bottom: 0; }
+.coverage-notice { color: #fcd993; margin: 0; padding: .75rem 1rem; background: #60451838; font-size: .875rem; }
