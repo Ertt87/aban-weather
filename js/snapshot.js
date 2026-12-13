@@ -43,7 +43,8 @@ export function upcomingForecastHours(days, clock) {
     const tempC = slot.isSynthetic ? null : slot.tempC;
     if (![tempC, slot.precipMm, slot.precipProb].some(Number.isFinite) && !slot.weather?.ru) continue;
     result.push({ isoDate, hour, tempC, precipMm: slot.precipMm, precipProb: slot.precipProb,
-      condition: slot.weather?.ru, label: isoDate === clock.isoDate ? 'Сегодня' : 'Завтра' });
+      condition: slot.weather?.ru, iconType: slot.iconType || null, windMs: slot.windMs ?? null,
+      label: isoDate === clock.isoDate ? 'Сегодня' : 'Завтра' });
   }
   return result;
 }

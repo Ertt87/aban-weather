@@ -376,6 +376,18 @@ test('static security, offline-first, single-location, and relative-path audit',
   assert.match(appJs, /controllerchange/);
   assert.match(appJs, /renderApiChannelsPanel/);
   assert.match(appJs, /dirtyTabs/);
+  assert.match(appJs, /setupSectionScrollSpy/);
+  for (const id of [
+    'modalTabBtn-general',
+    'modalTabBtn-diagnostics',
+    'modalTabBtn-cache',
+    'activeSourceDetails',
+    'filterEmptyNotice',
+    'channelsAlertBtn',
+  ]) {
+    assert.ok(htmlIds.has(id), `index.html missing expected UI element id="${id}"`);
+  }
+  assert.match(indexHtml, /class="desktop-section-nav"/);
 });
 
 test('buildDynamicReferenceDataset generates seasonal offline data anchored on today', async () => {

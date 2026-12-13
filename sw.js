@@ -1,4 +1,4 @@
-const SHELL_VERSION = 14;
+const SHELL_VERSION = 15;
 const CACHE_PREFIX = 'aban-weather-v4-shell:' + encodeURIComponent(self.registration.scope) + ':v';
 const CACHE_NAME = CACHE_PREFIX + SHELL_VERSION;
 

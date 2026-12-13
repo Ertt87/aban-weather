@@ -81,6 +81,32 @@ const PRESET_LABELS = {
   custom: 'Произвольный',
 };
 
+const FILTER_LABELS = {
+  frost: 'Заморозки',
+  ice_blizzard: 'Гололедица/Метель',
+  precip: 'Осадки ≥15%',
+  clear: 'Сухие окна',
+};
+
+function getSourceModeDetailText(mode) {
+  const hasKey = Boolean(state.apiKey && state.apiKey.length > 10);
+  if (mode === 'hybrid') {
+    return hasKey
+      ? 'Состав: 7 каналов — Google WeatherNext 3 (10д/240ч) + 4 модели Open-Meteo (IFS, AIFS, ICON, GFS) + Почва/Снег + MOS 14д + Ансамбль 35д + MET Norway + AQI.'
+      : 'Состав: 6 открытых каналов (без Google-ключа) — 4 модели Open-Meteo (IFS, AIFS, ICON, GFS) + Почва/Снег + MOS 14д + Ансамбль 35д + MET Norway + AQI.';
+  }
+  if (mode === 'google_wn3') {
+    return 'Состав: 2 канала — Google WeatherNext 3 (10 дней / 240 часов) + Open-Meteo AQI. Требуется API-ключ в настройках.';
+  }
+  if (mode === 'open_meteo') {
+    return 'Состав: 5 каналов — 4 модели Open-Meteo (приоритет модели можно выбрать в настройках) + Почва/Снег + MOS 14д + Ансамбль 35д + AQI.';
+  }
+  if (mode === 'offline_cache') {
+    return 'Автономный режим без сетевых запросов: используется последний сохранённый снимок из кэша браузера или сезонный эталон ВМО 29485.';
+  }
+  return '';
+}
+
 const AUTO_REFRESH_MS = 30 * 60 * 1000;
 const AUTO_REFRESH_RETRY_MS = 3 * 60 * 1000;
 const AUTO_REFRESH_TICK_MS = 60 * 1000;
@@ -110,6 +136,7 @@ const state = {
   groupByPentad: Boolean(prefs.groupByPentad),
   filter: 'all',
   activeTab: 'temp',
+  activeModalTab: 'general',
   dirtyTabs: { temp: true, precip: true, wind: true, ops: true },
   waitingSw: null,
   lastFetchMs: 0,
@@ -118,7 +145,7 @@ const state = {
   endIso: null,
   selectedDayId: null,
   selectedHourSlot: null,
-  drawerOpenMobile: false,
+  drawerOpen: false,
   radarCollapsed: false,
   radarLoaded: false,
   radarOverlay: 'rain',
@@ -577,7 +604,8 @@ async function refreshWeatherData(showNotice = true) {
     setLoadingState(false);
     if (showNotice) {
       showToast('Для режима WeatherNext 3 введите ключ Google API в настройках');
-      openSettingsModal();
+      openSettingsModal('general');
+      $('googleApiKeyInput')?.focus?.();
     }
     return;
   }
@@ -756,10 +784,19 @@ function renderHeader() {
   if (syncEl) {
     const lat = ds.latencyMs ? ` • ${num(ds.latencyMs)} мс` : '';
     const pendTag = pendingCount > 0 ? ` • ⏳ ещё ${pendingCount} канал.` : '';
-    const errTag = problemCount > 0 ? ` • ⚠️ ${problemCount} канал.` : '';
     syncEl.textContent = ds.sourceType === 'reference_wn3'
       ? 'Сезонный пример • нет данных прогноза'
-      : `${snapshotTimeText(ds)}${state.snapshotOrigin === 'live' ? lat + pendTag + errTag : state.isLoading ? ' • Обновление…' : ''}`;
+      : `${snapshotTimeText(ds)}${state.snapshotOrigin === 'live' ? lat + pendTag : state.isLoading ? ' • Обновление…' : ''}`;
+  }
+  const alertBtn = $('channelsAlertBtn');
+  if (alertBtn) {
+    alertBtn.classList.toggle('hidden', problemCount === 0);
+    alertBtn.textContent = problemCount > 0 ? `⚠️ ${problemCount} канал.` : '';
+  }
+  const diagBadge = $('modalDiagBadge');
+  if (diagBadge) {
+    diagBadge.classList.toggle('hidden', problemCount === 0);
+    diagBadge.textContent = problemCount > 0 ? String(problemCount) : '';
   }
   const error = $('refreshErrorText');
   error.hidden = !state.lastRefreshError;
@@ -963,6 +1000,10 @@ function renderFiltersAndKpis() {
 
   // Source mode buttons
   $('activeSourceBadge').textContent = state.dataset?.sourceLabel || SOURCE_MODE_LABELS[state.sourceMode];
+  const srcDetailsEl = $('activeSourceDetails');
+  if (srcDetailsEl) {
+    srcDetailsEl.textContent = getSourceModeDetailText(state.sourceMode);
+  }
   const hasKey = Boolean(state.apiKey && state.apiKey.length > 10);
   $('wn3ModeSubTag').textContent = hasKey ? '10д / 240ч LIVE' : 'Нужен ключ API';
   ['hybrid', 'google_wn3', 'open_meteo', 'offline_cache'].forEach((m) => {
@@ -998,10 +1039,13 @@ function renderFiltersAndKpis() {
 
   if (showPentadOption) {
     $('btnGroupByPentad')?.classList.toggle('is-active', state.groupByPentad);
+    $('btnGroupByPentad')?.setAttribute('aria-pressed', String(state.groupByPentad));
     $('pentadToggleLabel').textContent = state.groupByPentad ? 'Режим: По 5-дневкам' : 'Режим: По суткам';
     $('stripPentadToggleBtn')?.classList.toggle('is-active', state.groupByPentad);
+    $('stripPentadToggleBtn')?.setAttribute('aria-pressed', String(state.groupByPentad));
     $('stripPentadToggleBtn').textContent = state.groupByPentad ? 'Показать по суткам' : 'По 5-дневкам';
     $('tableViewModeToggle')?.classList.toggle('is-active', state.groupByPentad);
+    $('tableViewModeToggle')?.setAttribute('aria-pressed', String(state.groupByPentad));
     $('tableViewModeToggle').textContent = state.groupByPentad ? 'Таблица: По 5-дневкам' : 'Таблица: По суткам';
   }
 
@@ -1029,6 +1073,7 @@ function renderFiltersAndKpis() {
   $('activeTimeWindowBadge').textContent = winCfg.label;
   ['full', 'day_shift', 'daylight', 'night'].forEach((w) => {
     const btn = $(`windowBtn-${w}`);
+    btn?.setAttribute('aria-pressed', String(state.timeWindow === w));
     if (btn) btn.classList.toggle('window-btn-active', state.timeWindow === w);
   });
 
@@ -1186,8 +1231,29 @@ function renderForecastStrip() {
   $('filterLabel-clear').textContent = `Сухие окна (${clearCount})`;
 
   ['all', 'frost', 'ice_blizzard', 'precip', 'clear'].forEach((f) => {
-    $(`filterBtn-${f}`)?.classList.toggle('is-active', state.filter === f);
+    const btn = $(`filterBtn-${f}`);
+    btn?.classList.toggle('is-active', state.filter === f);
+    btn?.setAttribute('aria-pressed', String(state.filter === f));
   });
+
+  const matchedCount = state.filter === 'all'
+    ? days.length
+    : state.filter === 'frost'
+    ? frostCount
+    : state.filter === 'ice_blizzard'
+    ? iceCount
+    : state.filter === 'precip'
+    ? precipCount
+    : clearCount;
+
+  const emptyNotice = $('filterEmptyNotice');
+  if (emptyNotice) {
+    const showEmpty = state.filter !== 'all' && matchedCount === 0;
+    emptyNotice.classList.toggle('hidden', !showEmpty);
+    if (showEmpty && $('filterEmptyText')) {
+      $('filterEmptyText').textContent = `В выбранном периоде нет дней по фильтру «${FILTER_LABELS[state.filter] || state.filter}».`;
+    }
+  }
 
   const usePentad = usePentads(days);
   container.classList.toggle('forecast-strip--pentad', usePentad);
@@ -1233,7 +1299,7 @@ function renderForecastStrip() {
       const isSelected = day.id === state.selectedDayId;
       const isMatch = matchesRiskFilter(day, state.filter, days.slice(0, idx));
       if (day.hasForecast === false) {
-        return `<button type="button" data-day-id="${escapeHtml(day.id)}" class="glass-card day-card ${isSelected ? 'day-card-active' : ''} ${!isMatch ? 'day-card-dimmed' : ''}">
+        return `<button type="button" data-day-id="${escapeHtml(day.id)}"${isSelected ? ' aria-current="date"' : ''} class="glass-card day-card ${isSelected ? 'day-card-active' : ''} ${!isMatch ? 'day-card-dimmed' : ''}">
           <span class="font-bold">${escapeHtml(day.dayShort)}, ${escapeHtml(day.dateStr)}</span>
           <span class="text-xs text-slate-400">Нет прогноза</span></button>`;
       }
@@ -1243,7 +1309,7 @@ function renderForecastStrip() {
       const iconName = state.timeWindow === 'night' ? day.nightIconType : day.iconType;
       const storm = iconName === 'thunderstorm' || iconName === 'thunder-hail';
 
-      return `<button type="button" data-day-id="${escapeHtml(day.id)}" class="glass-card day-card ${isSelected ? 'day-card-active' : ''} ${!isMatch ? 'day-card-dimmed' : ''}">
+      return `<button type="button" data-day-id="${escapeHtml(day.id)}"${isSelected ? ' aria-current="date"' : ''} class="glass-card day-card ${isSelected ? 'day-card-active' : ''} ${!isMatch ? 'day-card-dimmed' : ''}">
         <div class="flex items-center justify-between gap-1">
           <span class="zone-pill ${zMeta.cls}">${escapeHtml(zMeta.short)}</span>
           ${num(day.snowDepthCm) > 0 ? `<span class="text-[10px] font-mono text-cyan-300">❄${formatSnowCm(day.snowDepthCm, day.dataQuality?.snowEstimated, 0)}см</span>` : ''}
@@ -1323,11 +1389,20 @@ function renderUpcomingHours() {
   const slots = upcomingForecastHours(getAllDays(), state.clock);
   $('upcomingHours').innerHTML = slots.map(slot => {
     const time = String(slot.hour).padStart(2, '0') + ':00';
-    return `<button type="button" class="upcoming-hour" data-forecast-date="${slot.isoDate}" data-forecast-hour="${slot.hour}"
+    const isActive = state.selectedDayId === `day_${slot.isoDate}` && state.selectedHourSlot === slot.hour;
+    const iconSvg = slot.iconType ? getWeatherSvg(slot.iconType, 'w-7 h-7') : '';
+    const windText = toFiniteNumber(slot.windMs) !== null ? ` • 💨 ${formatWind(slot.windMs)}` : '';
+    return `<button type="button" class="upcoming-hour${isActive ? ' is-active' : ''}" data-forecast-date="${slot.isoDate}" data-forecast-hour="${slot.hour}"${isActive ? ' aria-current="true"' : ''}
       aria-label="${slot.label} ${time}, ${formatTemp(slot.tempC)}, осадки ${formatPrecip(slot.precipMm, slot.precipProb)}. Открыть суточный график">
-      <span>${slot.label} ${time}</span><strong>${formatTemp(slot.tempC)}</strong>
-      <span>Осадки ${formatPrecip(slot.precipMm, slot.precipProb)}</span>${slot.condition ? '<span>' + escapeHtml(slot.condition) + '</span>' : ''}</button>`;
-  }).join('') || 'На ближайшие 6 часов почасовых данных нет';
+      <div class="upcoming-hour__head">
+        <span>${slot.label} ${time}</span>
+        ${iconSvg}
+      </div>
+      <strong class="upcoming-hour__temp">${formatTemp(slot.tempC)}</strong>
+      <span class="upcoming-hour__meta">${escapeHtml(formatPrecip(slot.precipMm, slot.precipProb))}${escapeHtml(windText)}</span>
+      ${slot.condition ? `<span class="truncate text-slate-300">${escapeHtml(slot.condition)}</span>` : ''}
+    </button>`;
+  }).join('') || '<span class="text-xs font-mono text-slate-400">На ближайшие 6 часов почасовых данных нет</span>';
 }
 
 function revealSelectedHour(focus = false) {
@@ -1430,11 +1505,42 @@ function renderDayInspector() {
   renderDiurnalChart($('diurnalChartContainer'), day, getUiChartState(), handleSelectHour);
   revealSelectedHour();
 
-  // Advisory line
+  // Advisory banner (only shown when real meteorological hazards exist for this day)
+  const advisoryEl = $('inspectorFrostAdvisory');
+  const advisoryTextEl = $('inspectorAdvisoryText');
+  if (advisoryEl && advisoryTextEl) {
+    const hazards = [];
+    if (['moderate', 'high', 'severe'].includes(ops.roadRisk.level)) {
+      hazards.push(`Дорога: ${ops.roadRisk.labelRu}`);
+    }
+    if (ops.frostCrossZero) {
+      hazards.push('Переход температуры через 0°C');
+    }
+    if (day.inversion?.active) {
+      hazards.push(`Котловинная инверсия (−${num(day.inversion.deltaC).toFixed(1)}°C)`);
+    }
+    if (Math.abs(day.deltaP24hMm ?? 0) >= 6) {
+      hazards.push(`Резкий скачок давления (${formatSignedInt(day.deltaP24hMm)})`);
+    }
+
+    if (!hazards.length) {
+      advisoryEl.classList.add('hidden');
+      advisoryTextEl.textContent = '';
+    } else {
+      const severityCls =
+        ops.roadRisk.level === 'severe'
+          ? 'advisory-banner--severe'
+          : ops.roadRisk.level === 'high' || Math.abs(day.deltaP24hMm ?? 0) >= 8
+          ? 'advisory-banner--high'
+          : 'advisory-banner--moderate';
+      advisoryEl.className = `advisory-banner ${severityCls}`;
+      advisoryTextEl.textContent = `${hazards.join(' • ')} — учтите при планировании выезда и наружных работ.`;
+    }
+  }
   const roadArea = `Абан • ${day.dateStr || day.isoDate} • по модели`;
-  $('inspectorAdvisoryText').textContent = ops.roadRisk.level === 'unknown'
-    ? ops.roadRisk.detailRu
-    : `${roadArea}. ${ops.roadRisk.labelRu}: ${ops.roadRisk.detailRu}`;
+  if ($('opsSectionDateBadge')) {
+    $('opsSectionDateBadge').textContent = `${day.dayShort}, ${day.dateStr}`;
+  }
 
   // Day Card
   $('inspectorDayIcon').innerHTML = getWeatherSvg(day.iconType || 'partly-sunny', 'w-11 h-11');
@@ -1687,7 +1793,9 @@ function renderAnalyticsAndTable() {
 
   $('analyticsPeriodBadge').textContent = `${firstDay.dateStr} – ${lastDay.dateStr} (${days.length} сут.${usePentad ? ' • 5-дневки' : ''} • ${winCfg.shortLabel})`;
   $('toggleModelLinesBtn')?.classList.toggle('is-active', state.showModelLines);
+  $('toggleModelLinesBtn')?.setAttribute('aria-pressed', String(state.showModelLines));
   $('toggleClimatologyBtn')?.classList.toggle('is-active', state.showClimatology);
+  $('toggleClimatologyBtn')?.setAttribute('aria-pressed', String(state.showClimatology));
 
   // Lazy tab rendering: only redraw active tab; hidden tabs render on switch
   renderAnalyticsTab(state.activeTab);
@@ -1846,10 +1954,18 @@ function renderSettingsModal() {
   $('modalPressMsl').className =
     state.pressureMode === 'msl' ? 'btn-action btn-action--solid font-mono' : 'btn-action font-mono';
 
-  // Open-Meteo preference buttons
+  // Open-Meteo preference buttons & context hint
   document.querySelectorAll('[data-om-model]').forEach((btn) => {
-    btn.classList.toggle('source-btn-active', btn.dataset.omModel === state.preferredOmModel);
+    const active = btn.dataset.omModel === state.preferredOmModel;
+    btn.classList.toggle('source-btn-active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
+  const omHintEl = $('omModelContextHint');
+  if (omHintEl) {
+    omHintEl.textContent = state.sourceMode === 'open_meteo'
+      ? 'Активно сейчас в режиме «Open-Meteo» (выбранная модель получает приоритетный вес).'
+      : 'Применяется при переключении источника на «Open-Meteo» (в Супер-Ансамбле всегда работают все модели по весам MOS).';
+  }
 
   // 14-day Model MAE Leaderboard from dataset.mos
   const mos = state.dataset?.mos;
@@ -1964,7 +2080,25 @@ function trapSettingsModalTab(e) {
   }
 }
 
-function openSettingsModal() {
+const MODAL_TABS = ['general', 'diagnostics', 'cache'];
+
+function switchSettingsTab(tabKey) {
+  const safeTab = MODAL_TABS.includes(tabKey) ? tabKey : 'general';
+  state.activeModalTab = safeTab;
+  MODAL_TABS.forEach((t) => {
+    const btn = $(`modalTabBtn-${t}`);
+    const isActive = t === safeTab;
+    if (btn) {
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-selected', String(isActive));
+      btn.setAttribute('tabindex', isActive ? '0' : '-1');
+    }
+    $(`modalTabPanel-${t}`)?.classList.toggle('hidden', !isActive);
+  });
+}
+
+function openSettingsModal(initialTab = 'general') {
+  switchSettingsTab(initialTab);
   renderSettingsModal();
   const wasOpen = isSettingsModalOpen();
   if (!wasOpen && typeof document !== 'undefined') {
@@ -2173,7 +2307,9 @@ function mountWindyRadar(overlay = state.radarOverlay) {
   $('radarPlaceholder')?.classList.add('hidden');
   $('radarFrameContainer')?.classList.remove('hidden');
   document.querySelectorAll('[data-radar-overlay]').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.radarOverlay === overlay);
+    const isActive = btn.dataset.radarOverlay === overlay;
+    btn.classList.toggle('is-active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
   });
 }
 
@@ -2183,6 +2319,60 @@ function unloadWindyRadar() {
   if (mountPoint) mountPoint.innerHTML = '';
   $('radarFrameContainer')?.classList.add('hidden');
   $('radarPlaceholder')?.classList.remove('hidden');
+}
+
+const NAV_SECTIONS = ['sec-now', 'sec-days', 'sec-hourly', 'sec-charts', 'sec-radar'];
+let scrollSpyLockUntil = 0;
+
+function setFiltersDrawerOpen(open) {
+  state.drawerOpen = Boolean(open);
+  const body = $('controlsDrawerBody');
+  const chevron = $('drawerToggleChevron');
+  const trigger = $('drawerToggleTrigger');
+  const btnText = $('drawerToggleBtnText');
+  if (body) body.classList.toggle('is-open', state.drawerOpen);
+  if (chevron) chevron.classList.toggle('rotate-180', state.drawerOpen);
+  if (btnText) btnText.textContent = state.drawerOpen ? 'Свернуть' : 'Источник и даты';
+  trigger?.setAttribute('aria-expanded', String(state.drawerOpen));
+  if (state.drawerOpen) revealTimelineSelection();
+}
+
+function setActiveNavSection(sectionId) {
+  document.querySelectorAll('.section-nav-btn[data-nav-target], .mobile-nav-btn[data-nav-target]').forEach((btn) => {
+    const isActive = btn.dataset.navTarget === sectionId;
+    btn.classList.toggle('is-active', isActive);
+    if (isActive) btn.setAttribute('aria-current', 'true');
+    else btn.removeAttribute('aria-current');
+  });
+}
+
+function setupSectionScrollSpy() {
+  if (typeof IntersectionObserver !== 'function') return;
+  const visibleMap = new Map();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) visibleMap.set(entry.target.id, entry.intersectionRatio);
+        else visibleMap.delete(entry.target.id);
+      });
+      if (Date.now() < scrollSpyLockUntil || !visibleMap.size) return;
+      let bestId = null;
+      let bestRatio = -1;
+      for (const id of NAV_SECTIONS) {
+        const r = visibleMap.get(id);
+        if (r !== undefined && r > bestRatio) {
+          bestRatio = r;
+          bestId = id;
+        }
+      }
+      if (bestId) setActiveNavSection(bestId);
+    },
+    { rootMargin: '-25% 0px -55% 0px', threshold: [0, 0.2, 0.5, 0.8] }
+  );
+  NAV_SECTIONS.forEach((id) => {
+    const el = $(id);
+    if (el) observer.observe(el);
+  });
 }
 
 // ============================================================================
@@ -2235,22 +2425,54 @@ function bindEventListeners() {
     setPressureMode(state.pressureMode === 'station' ? 'msl' : 'station');
   });
   $('mosStatusPill')?.addEventListener('click', () => {
-    openSettingsModal();
+    openSettingsModal('diagnostics');
     $('mosLeaderboardSection')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
+  $('channelsAlertBtn')?.addEventListener('click', () => {
+    openSettingsModal('diagnostics');
+    $('apiChannelsSection')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+  $('btnRefreshFromModal')?.addEventListener('click', () => refreshWeatherData(true));
   $('btnShareSummary')?.addEventListener('click', copyOrShareSummary);
-  $('btnOpenSettings')?.addEventListener('click', openSettingsModal);
+  $('btnOpenSettings')?.addEventListener('click', () => openSettingsModal('general'));
   $('btnCloseSettings')?.addEventListener('click', closeSettingsModal);
   $('settingsModal')?.addEventListener('click', (e) => {
     if (e.target?.id === 'settingsModal') closeSettingsModal();
   });
-  document.addEventListener('keydown', (e) => {
-    if (!isSettingsModalOpen()) return;
-    if (e.key === 'Escape') {
+  document.querySelectorAll('[data-modal-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchSettingsTab(btn.dataset.modalTab));
+    btn.addEventListener('keydown', (e) => {
+      const idx = MODAL_TABS.indexOf(btn.dataset.modalTab);
+      let next = -1;
+      if (e.key === 'ArrowRight') next = (idx + 1) % MODAL_TABS.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + MODAL_TABS.length) % MODAL_TABS.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = MODAL_TABS.length - 1;
+      if (next === -1) return;
       e.preventDefault();
-      closeSettingsModal();
-    } else if (e.key === 'Tab') {
-      trapSettingsModalTab(e);
+      switchSettingsTab(MODAL_TABS[next]);
+      $(`modalTabBtn-${MODAL_TABS[next]}`)?.focus();
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (isSettingsModalOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSettingsModal();
+      } else if (e.key === 'Tab') {
+        trapSettingsModalTab(e);
+      }
+      return;
+    }
+    const tag = e.target?.tagName;
+    if (e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        navigateDay(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        navigateDay(1);
+      }
     }
   });
 
@@ -2388,29 +2610,7 @@ function bindEventListeners() {
 
   // Filters Drawer Toggle
   $('drawerToggleTrigger')?.addEventListener('click', () => {
-    const body = $('controlsDrawerBody');
-    const chevron = $('drawerToggleChevron');
-    const trigger = $('drawerToggleTrigger');
-    const btnText = $('drawerToggleBtnText');
-    if (!body) return;
-
-    const isDesktop = window.matchMedia('(min-width: 768px)').matches;
-    if (isDesktop) {
-      const willCollapse = !body.classList.contains('drawer-collapsed');
-      body.classList.toggle('drawer-collapsed', willCollapse);
-      body.classList.toggle('is-open', !willCollapse);
-      if (chevron) chevron.classList.toggle('rotate-180', !willCollapse);
-      if (btnText) btnText.textContent = willCollapse ? 'Настроить' : 'Свернуть';
-      trigger?.setAttribute('aria-expanded', String(!willCollapse));
-    } else {
-      state.drawerOpenMobile = !state.drawerOpenMobile;
-      body.classList.toggle('is-open', state.drawerOpenMobile);
-      if (chevron) chevron.classList.toggle('rotate-180', state.drawerOpenMobile);
-      if (btnText) btnText.textContent = state.drawerOpenMobile ? 'Свернуть' : 'Настроить';
-      trigger?.setAttribute('aria-expanded', String(state.drawerOpenMobile));
-    }
-    // The strip had no width while the drawer was collapsed, so position it now
-    revealTimelineSelection();
+    setFiltersDrawerOpen(!state.drawerOpen);
   });
 
   // Source modes, Presets, Time Windows
@@ -2457,6 +2657,10 @@ function bindEventListeners() {
       state.filter = btn.dataset.filter || 'all';
       renderForecastStrip();
     });
+  });
+  $('btnResetRiskFilter')?.addEventListener('click', () => {
+    state.filter = 'all';
+    renderForecastStrip();
   });
   $('forecastStripContainer')?.addEventListener('click', (e) => {
     const card = e.target?.closest?.('[data-day-id]');
@@ -2520,23 +2724,21 @@ function bindEventListeners() {
     $('btnToggleRadarCollapse')?.setAttribute('aria-expanded', String(!state.radarCollapsed));
   });
 
-  // Mobile Bottom Thumb Navigation
-  document.querySelectorAll('.mobile-nav-btn[data-nav-target]').forEach((btn) => {
+  // Unified Desktop & Mobile Section Navigation + Scroll-Spy
+  document.querySelectorAll('.section-nav-btn[data-nav-target], .mobile-nav-btn[data-nav-target]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.mobile-nav-btn').forEach((b) => b.classList.remove('is-active'));
-      btn.classList.add('is-active');
       const targetId = btn.dataset.navTarget;
+      if (!targetId) return;
       if (targetId === 'sec-filters') {
-        state.drawerOpenMobile = true;
-        $('controlsDrawerBody')?.classList.add('is-open');
-        $('drawerToggleChevron')?.classList.add('rotate-180');
-        $('drawerToggleBtnText').textContent = 'Свернуть';
-        $('drawerToggleTrigger')?.setAttribute('aria-expanded', 'true');
+        setFiltersDrawerOpen(true);
         revealTimelineSelection();
       }
+      scrollSpyLockUntil = Date.now() + 750;
+      setActiveNavSection(targetId);
       $(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
+  setupSectionScrollSpy();
 }
 
 // ============================================================================
